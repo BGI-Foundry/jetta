@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
  *
  * The reference `stdlib.metta` is written in nested `chain`s, which are nested `let`s.
  */
-class NestedLetCaptureTest : GeneratorTestBase() {
+class NestedLetCaptureTest : EmitterTestBase() {
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }
             .let { (result, messageCollector) ->

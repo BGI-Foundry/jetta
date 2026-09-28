@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Per-function memoization tables for AOT auto-tabled functions.
  *
  * A tabled function `f` compiles to a wrapper `f` that keys a table on its (boxed)
- * argument list and delegates to `f$impl` only on a miss (see the Generator's memo-wrapper
+ * argument list and delegates to `f$impl` only on a miss (see the Emitter's memo-wrapper
  * emission). This turns naive exponential recursion (e.g. `fib`) into O(distinct-args).
  *
  * Soundness is decided at COMPILE time and only on the AOT (closed-world) path: the

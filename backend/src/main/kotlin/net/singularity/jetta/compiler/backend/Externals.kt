@@ -454,7 +454,7 @@ fun registerExternals(context: Context) {
     // than evaluated. Returns a bag (`List`): a singleton with the type, or EMPTY when ill-typed
     // (the `()` empty-set result the suite asserts). Modelled on `get-atoms` — `SeqType(ATOM)`
     // return + multivalued so the List composes as a result bag. Impure (reads the `:` facts in
-    // the space), so excluded from memoization in Generator.impureGrounded.
+    // the space), so excluded from memoization in Emitter.impureGrounded.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -546,7 +546,7 @@ fun registerExternals(context: Context) {
     // only by FunctionRewriter.mkMain, never by users). Takes a `Grounded<Int>` fact-count (ATOM
     // param so the literal passes through un-reduced) and sets JettaProgram.currentWatermark, so a
     // run's `get-type`/`get-doc`/`typeCheckError` see only facts declared above it. Impure (side
-    // effect), so listed in Generator.impureGrounded.
+    // effect), so listed in Emitter.impureGrounded.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -563,7 +563,7 @@ fun registerExternals(context: Context) {
     // arrive as the literal. Answers the unit atom, so a top-level `!(pragma! …)` is a unit-valued
     // run like the reference's. Registered at all because it was previously an unresolved head:
     // `!(pragma! type-check auto)` compiled to inert data and set nothing (d5 passed BECAUSE of
-    // that). Impure, so listed in Generator.impureGrounded. See Pragmas for what is acted on.
+    // that). Impure, so listed in Emitter.impureGrounded. See Pragmas for what is acted on.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -753,7 +753,7 @@ fun registerExternals(context: Context) {
                 name = "letMatch",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Ljava/lang/Object;Lnet/singularity/jetta/runtime/functions/JettaFunction;)Ljava/util/List;",
                 // The pattern is DATA and must reach the matcher exactly as written. Without this
-                // it took the ordinary `generateAtom` path, where a VARIABLE-HEADED pattern —
+                // it took the ordinary `emitAtom` path, where a VARIABLE-HEADED pattern —
                 // `($head $tail)`, the dominant shape in the reference stdlib — is compiled as a
                 // var-head DISPATCH call (`JettaCallSite`) instead of an inert Expression: the
                 // "pattern" was dispatched at runtime and `letMatch` unified against its result,

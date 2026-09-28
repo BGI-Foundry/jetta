@@ -22,7 +22,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class SpaceTest : GeneratorTestBase() {
+class SpaceTest : EmitterTestBase() {
     @Test
     fun `test match S-expression`() =
         compile(

@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * A green `invoke` IS the assertion (a wrong answer throws out of `__main`); every case here was
  * checked to FAIL against a wrong expectation. `~` stands for `$` (see `MinimalFoldTest`).
  */
-class SpaceValueAtomTest : GeneratorTestBase() {
+class SpaceValueAtomTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

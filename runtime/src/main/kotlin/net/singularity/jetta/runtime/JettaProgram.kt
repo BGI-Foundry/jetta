@@ -65,7 +65,7 @@ open class JettaProgram {
          * The `set-watermark!` builtin — the generated per-run prologue for ordered top-level
          * semantics. [w] is a `Grounded<Int>` fact-count; store it as the visibility cutoff and
          * return unit. Compiler-internal (emitted only by [net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter],
-         * never written by users); impure, so excluded from memoization in `Generator.impureGrounded`.
+         * never written by users); impure, so excluded from memoization in `Emitter.impureGrounded`.
          */
         @JvmStatic
         fun `set-watermark!`(w: Atom): Atom {
@@ -953,7 +953,7 @@ open class JettaProgram {
          *
          * [names] carries the [thenBranch] parameter names as an `Expression` of `Symbol`s, in
          * the lambda's parameter order. They cannot be recovered from [a]/[b] at runtime: codegen
-         * resolves an in-scope pattern variable to its VALUE (see `generateQuote`'s `Variable`
+         * resolves an in-scope pattern variable to its VALUE (see `emitQuote`'s `Variable`
          * arm), and that value may itself contain variables — the reference `let*` unifies
          * `($pattern $atom)` against a pair that still holds the user's `$v1`. Collecting names
          * from the atoms, as [letMatch] can afford to, would pick those up and shift every
@@ -1038,7 +1038,7 @@ open class JettaProgram {
 
         /**
          * Coerce a value being materialised INTO quoted data to an [Atom]. Called from
-         * `generateQuote`'s variable arm for a slot whose static type is `Any`, i.e. whose JVM
+         * `emitQuote`'s variable arm for a slot whose static type is `Any`, i.e. whose JVM
          * type is `Object` and whose contents the compiler cannot narrow.
          *
          * The `String` case is codegen's space/token convention, not a guess: a `&`-name in a

@@ -13,7 +13,7 @@ import kotlin.test.assertTrue
  *    is a void/Unit call; the lambda now returns a reference (ANY) so it ARETURNs the null
  *    placeholder instead of IRETURNing it (VerifyError).
  *
- * Guards against regressing either VerifyError. See FunctionGenerator (skip boxing for a
+ * Guards against regressing either VerifyError. See FunctionEmitter (skip boxing for a
  * multivalued call) + Context MAP_ re-resolve (Unit body → ANY return).
  */
 class MultivaluedCompositionTest {

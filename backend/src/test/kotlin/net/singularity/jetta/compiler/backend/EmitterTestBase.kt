@@ -21,14 +21,14 @@ import net.singularity.jetta.runtime.space.SpaceImpl
 import java.io.File
 import kotlin.io.path.Path
 
-abstract class GeneratorTestBase {
+abstract class EmitterTestBase {
     private fun createParserFacade(): ParserFacade = AntlrParserFacadeImpl()
 
     init {
         LogConfig.level = LogLevel.TRACE
     }
 
-    val log = Logger.getLogger(GeneratorTestBase::class.java)
+    val log = Logger.getLogger(EmitterTestBase::class.java)
 
     protected fun compile(
         filename: String,
@@ -66,12 +66,12 @@ abstract class GeneratorTestBase {
         JettaProgram.setDataDir(outputDir)
 
         val spaceAtoms = (context.getSpace() as SpaceImpl).getAtoms()
-        val generator = Generator(
+        val emitter = Emitter(
             autoTable = autoTable,
-            declaredTypeNames = Generator.declaredTypeNamesOf(spaceAtoms),
-            declaredArrowNames = Generator.declaredArrowNamesOf(spaceAtoms),
+            declaredTypeNames = Emitter.declaredTypeNamesOf(spaceAtoms),
+            declaredArrowNames = Emitter.declaredArrowNamesOf(spaceAtoms),
         )
-        val compiled = generator.generate(result)
+        val compiled = emitter.emit(result)
         compiled.forEach {
             log.debug { "Writing " + it.className }
             writeResult(it)
@@ -99,8 +99,8 @@ abstract class GeneratorTestBase {
         }
 
         val compiled = parsed.map { context.resolve(it) }.flatMap {
-            val generator = Generator()
-            generator.generate(it)
+            val emitter = Emitter()
+            emitter.emit(it)
         }
 
         compiled.forEach {

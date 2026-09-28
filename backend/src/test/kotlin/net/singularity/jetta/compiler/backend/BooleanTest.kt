@@ -4,7 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class BooleanTest : GeneratorTestBase() {
+class BooleanTest : EmitterTestBase() {
     @Test
     fun not() =
         compile(

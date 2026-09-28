@@ -86,7 +86,7 @@ fun emitLambdaMethod(
 
     val access = Opcodes.ACC_PRIVATE or Opcodes.ACC_STATIC or Opcodes.ACC_SYNTHETIC
     val raw = cw.visitMethod(access, methodName, descriptor, null, null)
-    lambda.position?.let { /* line numbers emitted by FunctionGenerator */ }
+    lambda.position?.let { /* line numbers emitted by FunctionEmitter */ }
 
     val mv = LocalVariablesSorter(access, descriptor, raw)
 
@@ -96,12 +96,12 @@ fun emitLambdaMethod(
     val syntheticParams = captures + lambda.params
     val synthetic = Lambda(syntheticParams, lambda.arrowType, lambda.body, lambda.position)
 
-    FunctionGenerator(
+    FunctionEmitter(
         mv = mv,
         function = synthetic,
         isStatic = true,
         className = null,
         moduleSpaceName = moduleSpaceName,
         enclosingClassInternalName = enclosingClassInternalName,
-    ).generate()
+    ).emit()
 }

@@ -739,7 +739,7 @@ class Context private constructor(
      * eval-time type error (hyperon yields `(Error <expr> (BadArgType <pos> Number <actual>))`).
      * When an operand's type is a known non-numeric grounded scalar (today `String`), stamp the
      * node `ATOM` and return true — this routes codegen away from the inline `IADD`/`DADD` fast
-     * path onto its ATOM branch, where `FunctionGenerator` emits the `(Error …)` atom for THIS
+     * path onto its ATOM branch, where `FunctionEmitter` emits the `(Error …)` atom for THIS
      * node instance (identity-precise — a structurally-identical `(+ …)` inside quoted expected
      * data is emitted verbatim, not turned into an error). Numeric operands (Int/Long/Double) and
      * gradual ones (`Atom`/`%Undefined%`/a bound `Variable`) are left on the normal path.
@@ -753,7 +753,7 @@ class Context private constructor(
      * something that reduces to one. hyperon leaves the whole application UNREDUCED (c1:
      * `(> 4 (+ ln 2))` → `(> 4 (+ ln 2))`), so stamp the node `ATOM` and let codegen take its
      * inert branch and quote the expression. Without this the operand reached `IADD` and tripped
-     * `FunctionGenerator.type`'s `TODO` — a bare Symbol has no JVM type, so arithmetic codegen
+     * `FunctionEmitter.type`'s `TODO` — a bare Symbol has no JVM type, so arithmetic codegen
      * could never have handled one. Variables (pinned numeric by [inferArithmeticOperandTypes]),
      * nested calls and grounded numbers are untouched.
      */
@@ -1812,7 +1812,7 @@ class Context private constructor(
                     // consuming map?/flat-map? lambda (typed to that element) can unbox
                     // uniformly. A seq-wrapped scalar arm's element type came from the scalar
                     // (typically Atom); re-pin that seq artifact to the more specific element
-                    // type (a grounded value beats Atom) so generateSeq unwraps its Grounded
+                    // type (a grounded value beats Atom) so emitSeq unwraps its Grounded
                     // instead of leaving a raw Atom (Grounded→Number CCE downstream).
                     if (thenT is SeqType || elseT is SeqType) {
                         val thenE = (thenT as? SeqType)?.elementType ?: thenT
@@ -1928,7 +1928,7 @@ class Context private constructor(
                     val bodyType = lambda.body.type ?: GroundedType.ATOM
                     // A map? lambda whose body is a void/Unit call — e.g. mapping `println`
                     // over a multivalued bag, `(map? (\ _x (println _x)) (pick))` — must
-                    // still return a reference for the `JettaFunction` SAM: generateCall
+                    // still return a reference for the `JettaFunction` SAM: emitCall
                     // leaves a null placeholder on the stack after a void call, and the
                     // lambda ARETURNs it. A Unit/primitive return type would emit a void
                     // return / IRETURN of that null → VerifyError. Retype the lambda's

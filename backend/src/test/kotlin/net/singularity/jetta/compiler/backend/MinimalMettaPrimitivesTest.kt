@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
  * Each program asserts with `!(assertEqual …)`, which throws out of `__main` on a wrong answer, so a
  * green `invoke` IS the assertion.
  */
-class MinimalMettaPrimitivesTest : GeneratorTestBase() {
+class MinimalMettaPrimitivesTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

@@ -9,7 +9,7 @@ import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
 import org.objectweb.asm.commons.LocalVariablesSorter
 
-open class FunctionGenerator(
+open class FunctionEmitter(
     private val mv: LocalVariablesSorter,
     private val function: FunctionLike,
     private val isStatic: Boolean,
@@ -81,12 +81,12 @@ open class FunctionGenerator(
         else -> atom.toString()
     }
 
-    fun generate() {
+    fun emit() {
         emitLineNumber(function)
 
         val runTerm = topLevelRunTerm()
         if (runTerm == null) {
-            generateBody()
+            emitBody()
             mv.visitMaxs(maxStack, maxLocals)
             return
         }
@@ -104,7 +104,7 @@ open class FunctionGenerator(
         val handler = Label()
         mv.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/StackOverflowError")
         mv.visitLabel(tryStart)
-        generateBody()
+        emitBody()
         mv.visitLabel(tryEnd)
         mv.visitLabel(handler)
         mv.visitLdcInsn(runTerm)
@@ -119,13 +119,13 @@ open class FunctionGenerator(
         mv.visitMaxs(maxStack, maxLocals)
     }
 
-    private fun generateBody() {
+    private fun emitBody() {
         if (!usesMatcher) {
             // No binding-stack interaction: emit the body directly, no push/pop, no
-            // exception-safe finally (there is no frame to unwind). generateReturn also
+            // exception-safe finally (there is no frame to unwind). emitReturn also
             // skips its pop when usesMatcher is false.
             maybeEmitTypeCheckPrologue(mv)
-            generateAtom(mv, function.body, null, true)
+            emitAtom(mv, function.body, null, true)
             return
         }
 
@@ -142,14 +142,14 @@ open class FunctionGenerator(
 
         mv.visitLabel(tryStart)
         maybeEmitTypeCheckPrologue(mv)
-        generateAtom(mv, function.body, null, true)
+        emitAtom(mv, function.body, null, true)
         mv.visitLabel(tryEnd)
 
         // finally handler: catch any throwable, call pop(), rethrow
         mv.visitLabel(finallyHandler)
         val exVar = mv.newLocal(Type.getObjectType("java/lang/Throwable"))
         mv.visitVarInsn(Opcodes.ASTORE, exVar)
-        generatePop(mv)
+        emitPop(mv)
         mv.visitVarInsn(Opcodes.ALOAD, exVar)
         mv.visitInsn(Opcodes.ATHROW)
     }
@@ -186,22 +186,22 @@ open class FunctionGenerator(
     protected var maxStack = 0
     protected var maxLocals = function.params.size
 
-    private fun generateLoadInt(value: Int) = generateLoadInt(mv, value)
+    private fun emitLoadInt(value: Int) = emitLoadInt(mv, value)
 
-    private fun generateLoadBoolean(value: Boolean) {
+    private fun emitLoadBoolean(value: Boolean) {
         when (value) {
             false -> mv.visitInsn(Opcodes.ICONST_0)
             true -> mv.visitInsn(Opcodes.ICONST_1)
         }
     }
 
-    private fun generateLoad(mv: LocalVariablesSorter, atom: Atom) {
+    private fun emitLoad(mv: LocalVariablesSorter, atom: Atom) {
         when (atom) {
             is Grounded<*> -> {
                 when (atom.value) {
-                    is Int -> generateLoadInt(atom.value as Int)
+                    is Int -> emitLoadInt(atom.value as Int)
                     is Long -> mv.visitLdcInsn(atom.value)
-                    is Boolean -> generateLoadBoolean(atom.value as Boolean)
+                    is Boolean -> emitLoadBoolean(atom.value as Boolean)
                     is Double -> mv.visitLdcInsn(atom.value)
                     is String -> mv.visitLdcInsn(atom.value)
                     else -> TODO("Not implemented yet " + atom.value)
@@ -216,12 +216,12 @@ open class FunctionGenerator(
                     // True)` holds and `(get-type True)` is Bool. Emit `Grounded<Boolean>` here
                     // (a value position) so a `True`/`False` VALUE has the same representation as
                     // a boolean-op result and structurally equals it. Pattern, condition and
-                    // Bool-return positions never reach generateLoad: they intercept the symbol
-                    // earlier (pushComparisonOperand, generateBooleanExpr, the Bool-return case)
+                    // Bool-return positions never reach emitLoad: they intercept the symbol
+                    // earlier (pushComparisonOperand, emitBooleanExpr, the Bool-return case)
                     // and use the primitive. (A user's own truth token like b3's `T` is NOT a
                     // boolean — `(get-type T)` is %Undefined% in hyperon — so it stays a Symbol.)
                     atom.name == "True" || atom.name == "False" -> {
-                        generateLoadBoolean(atom.name == "True")
+                        emitLoadBoolean(atom.name == "True")
                         wrapValueOnStackInGrounded(GroundedType.BOOLEAN)
                     }
                     // &self materialises as the owner module's space name. The runtime's
@@ -239,7 +239,7 @@ open class FunctionGenerator(
                         mv.visitInsn(Opcodes.DUP)
                         mv.visitLdcInsn(atom.name)
                         mv.visitInsn(Opcodes.ACONST_NULL)
-                        generateLoadInt(mv, 2)
+                        emitLoadInt(mv, 2)
                         mv.visitInsn(Opcodes.ACONST_NULL)
                         mv.visitMethodInsn(
                             Opcodes.INVOKESPECIAL,
@@ -254,13 +254,13 @@ open class FunctionGenerator(
 
             // A bare `Special` operator reaching a value/data position — e.g. `+` as the ATOM
             // argument of `(get-type +)`, quoted as data rather than applied. Materialize the
-            // runtime `Special` object, mirroring the `Special` case in `generateQuote`.
+            // runtime `Special` object, mirroring the `Special` case in `emitQuote`.
             is Special -> {
                 mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Special::class.java))
                 mv.visitInsn(Opcodes.DUP)
                 mv.visitLdcInsn(atom.value)
                 mv.visitInsn(Opcodes.ACONST_NULL)
-                generateLoadInt(mv, 2)
+                emitLoadInt(mv, 2)
                 mv.visitInsn(Opcodes.ACONST_NULL)
                 mv.visitMethodInsn(
                     Opcodes.INVOKESPECIAL,
@@ -272,12 +272,12 @@ open class FunctionGenerator(
             }
 
             is ArrowType -> {
-                // Same surface-form reification as in `generateQuote` — an arrow
+                // Same surface-form reification as in `emitQuote` — an arrow
                 // type appearing as a direct value (e.g. RHS of `assertEqual`)
-                // becomes the `(-> …)` Expression at runtime. Use `generateQuote`
-                // (not the local recursive `generateLoad`) because Expressions
+                // becomes the `(-> …)` Expression at runtime. Use `emitQuote`
+                // (not the local recursive `emitLoad`) because Expressions
                 // must be constructed via the quote machinery.
-                generateQuote(mv, Expression(listOf(Special(Predefined.ARROW)) + atom.types))
+                emitQuote(mv, Expression(listOf(Special(Predefined.ARROW)) + atom.types))
             }
 
             else -> TODO("Not implemented yet $atom")
@@ -292,7 +292,7 @@ open class FunctionGenerator(
         }
     }
 
-    protected fun generateAtom(
+    protected fun emitAtom(
         mv: LocalVariablesSorter,
         atom: Atom,
         exit: Label?,
@@ -302,7 +302,7 @@ open class FunctionGenerator(
         emitLineNumber(atom)
         // A bare `True`/`False` symbol RETURNED from a `Bool`-typed function must materialize as
         // the primitive boolean constant the descriptor's trailing `Z` expects — not the Symbol
-        // object the generic atom path (generateLoad) would push, which the verifier rejects at
+        // object the generic atom path (emitLoad) would push, which the verifier rejects at
         // `ireturn` (a Symbol is not assignable to int). A MeTTa boolean is the bare symbol
         // True/False, and only a Bool RETURN slot demands the primitive — elsewhere True/False
         // stay Symbols (e.g. flowing into an Atom-typed sink like `(add-atom &kb (Green $x))`).
@@ -311,8 +311,8 @@ open class FunctionGenerator(
             function.returnType == GroundedType.BOOLEAN &&
             !((function as? FunctionDefinition)?.isMultivalued() ?: false)
         ) {
-            generateLoadBoolean(atom.name == "True")
-            generateReturn(mv)
+            emitLoadBoolean(atom.name == "True")
+            emitReturn(mv)
             return
         }
         when (atom) {
@@ -321,7 +321,7 @@ open class FunctionGenerator(
                 // on. Emit it as a runtime empty Expression (e.g. the else arm synthesized for
                 // a 2-arg `(if cond then)`, or a bare `()` reached outside a quoted body).
                 if (atom.atoms.isEmpty()) {
-                    generateQuote(mv, atom)
+                    emitQuote(mv, atom)
                     if (doReturn) mv.visitInsn(Opcodes.ARETURN)
                     return
                 }
@@ -330,7 +330,7 @@ open class FunctionGenerator(
                 // destructures a fixed shape. Quote it, so it reaches the runtime intact and can
                 // be completed by variable-head dispatch.
                 if (atom.isMisappliedSpecial()) {
-                    generateQuote(mv, atom)
+                    emitQuote(mv, atom)
                     if (doReturn) mv.visitInsn(Opcodes.ARETURN)
                     return
                 }
@@ -352,11 +352,11 @@ open class FunctionGenerator(
                                 // (BadArgType pos Number <actual>))` atom for THIS instance instead
                                 // of the inert operator tuple. Recomputed here (not carried from the
                                 // resolver) so it stays identity-precise: an identical `(+ …)` inside
-                                // quoted expected data is emitted verbatim by generateQuote, never
+                                // quoted expected data is emitted verbatim by emitQuote, never
                                 // reaching this arithmetic-dispatch branch.
                                 val err = groundedArithmeticError(atom)
                                 when {
-                                    err != null -> generateQuote(mv, err)
+                                    err != null -> emitQuote(mv, err)
                                     // A symbol operand may have a DECLARED type, and `:` facts live
                                     // in the space, so whether `(+ ln 2)` is merely unreduced or an
                                     // ill-typed application is only known at runtime — and depends
@@ -364,17 +364,17 @@ open class FunctionGenerator(
                                     // fall back to the inert form. c1 has the same `(+ ln 2)` both
                                     // before `(: ln LN)` (unreduced) and after it (BadArgType).
                                     atom.atoms.drop(1).any { it is Symbol } ->
-                                        generateInertArithmeticWithTypeCheck(mv, atom)
+                                        emitInertArithmeticWithTypeCheck(mv, atom)
 
-                                    else -> generateQuote(mv, atom)
+                                    else -> emitQuote(mv, atom)
                                 }
-                            } else generateArithmetics(mv, func, arguments, atom.type as GroundedType, doReturn)
+                            } else emitArithmetics(mv, func, arguments, atom.type as GroundedType, doReturn)
 
-                        Predefined.DIVIDE -> generateDivide(mv, arguments, doReturn)
-                        Predefined.DIV -> generateDiv(mv, arguments, doReturn)
-                        Predefined.MOD -> generateMod(mv, arguments, doReturn)
+                        Predefined.DIVIDE -> emitDivide(mv, arguments, doReturn)
+                        Predefined.DIV -> emitDiv(mv, arguments, doReturn)
+                        Predefined.MOD -> emitMod(mv, arguments, doReturn)
 
-                        Predefined.IF -> generateIf(mv, arguments, exit, doReturn)
+                        Predefined.IF -> emitIf(mv, arguments, exit, doReturn)
                         Predefined.RUN_SEQ -> {
                             // In __main, each argument is an independent top-level `!` run.
                             // Clear variable bindings between them so one run's bindings
@@ -391,15 +391,15 @@ open class FunctionGenerator(
                                         "clearAll", "()V", false
                                     )
                                 }
-                                generateAtom(mv, it, null, false)
+                                emitAtom(mv, it, null, false)
                                 if (isMain) emitRunResultErrorCheck(it)
                             }
                         }
 
-                        Predefined.SEQ -> generateSeq(mv, arguments, atom.type!!)
-                        Predefined.MAP_ -> generateCall(mv, Predefined.MAP_, arguments, atom.resolved)
-                        Predefined.FLAT_MAP_ -> generateCall(mv, Predefined.FLAT_MAP_, arguments, atom.resolved)
-                        Predefined.QUOTE -> generateQuote(mv, arguments[0])
+                        Predefined.SEQ -> emitSeq(mv, arguments, atom.type!!)
+                        Predefined.MAP_ -> emitCall(mv, Predefined.MAP_, arguments, atom.resolved)
+                        Predefined.FLAT_MAP_ -> emitCall(mv, Predefined.FLAT_MAP_, arguments, atom.resolved)
+                        Predefined.QUOTE -> emitQuote(mv, arguments[0])
                         Predefined.PATTERN -> {
                             // D3 increment C — `=`-as-reducible-head. A binary `(= a b)` in a
                             // VALUE position (e.g. the argument of `assertEqual`, NOT a top-level
@@ -411,9 +411,9 @@ open class FunctionGenerator(
                             // such rule exists the reducer returns `(= a b)` unchanged (its own
                             // normal form), so this is 0-regression for programs without one.
                             if (arguments.size == 2) {
-                                generateExpressionHeadDispatchCall(mv, atom)
+                                emitExpressionHeadDispatchCall(mv, atom)
                             } else {
-                                generateQuote(mv, atom)
+                                emitQuote(mv, atom)
                             }
                         }
                         Predefined.ANNOTATION,
@@ -423,7 +423,7 @@ open class FunctionGenerator(
                             // values (see resolver counterpart). Emit as a quoted
                             // expression so the whole `(@ doc …)` /
                             // `(: … …)` / `(-> …)` lives as a runtime Expression atom.
-                            generateQuote(mv, atom)
+                            emitQuote(mv, atom)
                         }
                         Predefined.COND_EQ, Predefined.COND_NEQ -> when {
                             // D2.4 (increment 1): the resolver stamps a `==`/`!=` node ATOM when its
@@ -433,17 +433,17 @@ open class FunctionGenerator(
                             // integer-comparison path (which would VerifyError over a String
                             // operand). Recomputed here so it stays identity-precise (an identical
                             // `(== …)` inside quoted expected data is emitted verbatim by
-                            // generateQuote, never reaching this branch). Falls through to the
+                            // emitQuote, never reaching this branch). Falls through to the
                             // doReturn/exit epilogue.
                             atom.type == GroundedType.ATOM ->
-                                generateQuote(mv, comparisonBadArgType(atom) ?: atom)
+                                emitQuote(mv, comparisonBadArgType(atom) ?: atom)
 
                             // An operand that is an unreducible arithmetic form may itself be an
                             // ill-typed application once a `:` declaration is in scope. Errors are
                             // absorbing, so surface it as the comparison's value instead of
                             // comparing a `(Error …)` atom against the other operand.
                             !doReturn && runtimeErrorableOperands(atom).isNotEmpty() -> {
-                                generateComparisonWithArgErrorCheck(
+                                emitComparisonWithArgErrorCheck(
                                     mv, atom, runtimeErrorableOperands(atom), exit
                                 )
                                 return
@@ -457,11 +457,11 @@ open class FunctionGenerator(
                             // an Atom, so an `(Error …)` and a `Grounded<Bool>` are interchangeable
                             // — the bare-run/tail path keeps the primitive-Bool return unchanged.
                             !doReturn && needsRuntimeComparisonTypeCheck(atom.atoms.drop(1)) -> {
-                                generateComparisonWithTypeCheck(mv, atom, exit)
+                                emitComparisonWithTypeCheck(mv, atom, exit)
                                 return
                             }
 
-                            else -> generateIf(
+                            else -> emitIf(
                                 mv,
                                 listOf(atom, Grounded(true), Grounded(false)),
                                 exit,
@@ -476,9 +476,9 @@ open class FunctionGenerator(
                             // also CCE: the inert operand is an Expression at runtime, not a
                             // Grounded number.
                             if (atom.type == GroundedType.ATOM) {
-                                generateQuote(mv, atom)
+                                emitQuote(mv, atom)
                             } else {
-                                generateIf(
+                                emitIf(
                                     mv,
                                     listOf(atom, Grounded(true), Grounded(false)),
                                     exit,
@@ -496,9 +496,9 @@ open class FunctionGenerator(
                             // argument evaluates to. The runtime check inside `change-state!`
                             // still covers what only the reduced values reveal.
                             if (isStateWrite(atom)) {
-                                generateStateWriteWithTypeCheck(mv, atom, func.name, arguments)
+                                emitStateWriteWithTypeCheck(mv, atom, func.name, arguments)
                             } else {
-                                generateCall(mv, func.name, arguments, atom.resolved)
+                                emitCall(mv, func.name, arguments, atom.resolved)
                             }
                         } else {
                             // D2.4 (increment 4): an inert/undefined application whose argument is
@@ -509,7 +509,7 @@ open class FunctionGenerator(
                             // error instead of quoting `(f (Error …))`.
                             val argErr = firstStaticArgError(atom)
                             if (argErr != null) {
-                                generateQuote(mv, argErr)
+                                emitQuote(mv, argErr)
                             } else {
                                 // Unresolved symbol in function position — a data constructor like
                                 // (Cons …), (Pair $x $y). Quote it, but in this applicative
@@ -517,24 +517,24 @@ open class FunctionGenerator(
                                 // (`(Cons (Bind $x (ev $e $env)) …)` stores the VALUE of
                                 // `(ev …)`, not a thunk) — canonical MeTTa: a data constructor
                                 // does not suppress reduction of its arguments.
-                                generateQuote(mv, atom, evalCalls = true)
+                                emitQuote(mv, atom, evalCalls = true)
                             }
                         }
                     }
 
                     is Variable -> {
                         if (func.type is ArrowType) {
-                            generateLambdaCall(mv, func, arguments)
+                            emitLambdaCall(mv, func, arguments)
                         } else {
                             // Variable head without a static ArrowType — could be a
                             // compiled lambda, could be a non-callable data atom, could
                             // be anything. Defer the decision to runtime via the
                             // JettaCallSite dispatcher.
-                            generateDispatchCall(mv, func, arguments)
+                            emitDispatchCall(mv, func, arguments)
                         }
                     }
 
-                    is Lambda -> generateInlineLambdaCall(mv, func, arguments)
+                    is Lambda -> emitInlineLambdaCall(mv, func, arguments)
 
                     else -> {
                         // D3 increment B — Expression-headed form `((h …) a …)`. Two shapes
@@ -558,9 +558,9 @@ open class FunctionGenerator(
                         // stays 0-regression for inert data.
                         val headExpr = func as? Expression
                         if (headExpr != null) {
-                            generateExpressionHeadDispatchCall(mv, atom)
+                            emitExpressionHeadDispatchCall(mv, atom)
                         } else {
-                            generateQuote(mv, atom, evalCalls = true)
+                            emitQuote(mv, atom, evalCalls = true)
                         }
                     }
                 }
@@ -581,18 +581,18 @@ open class FunctionGenerator(
                 } else {
                     val paramIndex = function.getParameterIndex(atom)
                     if (paramIndex >= 0) {
-                        generateLoadVar(mv, atom, function.params, isStatic, className)
+                        emitLoadVar(mv, atom, function.params, isStatic, className)
                     } else {
                         // True free variable — create a raw Variable for match unification, but
                         // resolve it against the live bindings first. This is a VALUE position
-                        // (a quoted pattern's variables go through generateQuote/generateLoadVar
+                        // (a quoted pattern's variables go through emitQuote/emitLoadVar
                         // instead), and by the time it is evaluated an earlier sub-expression may
                         // already have bound the name: e3's `(if (== (get-state (status (Goal
                         // $goal))) active) $goal …)` binds `$goal` while reducing the condition,
                         // and the then-branch must yield that value, not a free `$goal`. An
                         // unbound variable resolves to itself, so unification behaviour is
                         // unchanged.
-                        generateNewVariable(mv, atom.name)
+                        emitNewVariable(mv, atom.name)
                         mv.visitMethodInsn(
                             Opcodes.INVOKESTATIC,
                             RuntimeNames.MATCHER,
@@ -619,7 +619,7 @@ open class FunctionGenerator(
                     if (destrSlot != null) {
                         mv.visitVarInsn(Opcodes.ALOAD, destrSlot)
                     } else {
-                        generateLoadVar(mv, it, function.params, isStatic, className)
+                        emitLoadVar(mv, it, function.params, isStatic, className)
                     }
                 }
                 val invokedTypeDesc = buildString {
@@ -648,10 +648,10 @@ open class FunctionGenerator(
                 )
             }
 
-            is Match -> generateMatch(mv, atom)
+            is Match -> emitMatch(mv, atom)
 
             else -> {
-                generateLoad(mv, atom)
+                emitLoad(mv, atom)
             }
         }
         // A multivalued call already yields a `List` (a reference) on the stack at runtime,
@@ -667,11 +667,11 @@ open class FunctionGenerator(
             // Other primitives box to their wrapper as before. A `True`/`False` literal reaches
             // here already as a Grounded<Boolean> (type ATOM), so it is not double-wrapped.
             if (atom.type == GroundedType.BOOLEAN) wrapValueOnStackInGrounded(GroundedType.BOOLEAN)
-            else generateBoxingIfNeeded(atom.type!!)
+            else emitBoxingIfNeeded(atom.type!!)
         }
         if (doReturn) {
             coerceForReturn(atom)
-            generateReturn(mv)
+            emitReturn(mv)
         } else {
             if (exit != null) {
                 mv.visitJumpInsn(Opcodes.GOTO, exit)
@@ -682,7 +682,7 @@ open class FunctionGenerator(
     /**
      * A grounded ARITHMETIC form that computes a scalar — `(+ 2 2)` inside `(ln (+ 2 2))`. Such a
      * form carries no `resolved` symbol (its head is a [Special], not a user function), so the
-     * applicative-order branch of [generateQuote] used to miss it and quote it as a thunk, leaving
+     * applicative-order branch of [emitQuote] used to miss it and quote it as a thunk, leaving
      * `(ln (+ 2 2))` where hyperon reduces the argument and yields `(ln 4)` (c1). The grounded-value
      * type is the discriminator: an arithmetic form over an unreducible operand is stamped `ATOM` by
      * the resolver and therefore stays inert here, as it must — `(> 4 (+ ln 2))` keeps its shape.
@@ -720,13 +720,13 @@ open class FunctionGenerator(
      * [typeCheck] turns the check off for a term built into a FULLY-INERT parameter slot, where
      * the point of the slot is that the callee reads the term as the program wrote it.
      */
-    private fun generateQuote(
+    private fun emitQuote(
         mv: LocalVariablesSorter,
         atom: Atom,
         evalCalls: Boolean = false,
         typeCheck: Boolean = true,
     ) {
-        generateQuoteTerm(mv, atom, evalCalls)
+        emitQuoteTerm(mv, atom, evalCalls)
         if (typeCheck) maybeEmitInertTypeCheck(mv, atom)
     }
 
@@ -786,13 +786,13 @@ open class FunctionGenerator(
         )
     }
 
-    private fun generateQuoteTerm(mv: LocalVariablesSorter, atom: Atom, evalCalls: Boolean = false) {
+    private fun emitQuoteTerm(mv: LocalVariablesSorter, atom: Atom, evalCalls: Boolean = false) {
         // A `(__force $x)` is never data, whatever the quoting context: it is the VALUE of a held
         // parameter, put there by the rewriter precisely because the position needs one — an `==`
         // operand quotes its Atom-typed sides, and quoting this call compared against the literal
         // `(__force …)`.
         if (atom is Expression && isForcedHeldParam(atom)) {
-            generateAtom(mv, atom, null, false)
+            emitAtom(mv, atom, null, false)
             return
         }
         // The compiler's own quote is never an atom of the program: nested in data it means its
@@ -800,21 +800,21 @@ open class FunctionGenerator(
         // wrapper), and quoting that again — an inert argument of `get-type` — stored the
         // internal `Special` in the term, which no `:` fact names.
         if (atom is Expression && atom.atoms.size == 2 && atom.atoms[0] == PredefinedAtoms.QUOTE) {
-            generateQuoteTerm(mv, atom.atoms[1])
+            emitQuoteTerm(mv, atom.atoms[1])
             return
         }
         when (atom) {
             is Expression -> {
                 mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Expression::class.java))
                 mv.visitInsn(Opcodes.DUP)
-                generateLoadInt(atom.atoms.size)
+                emitLoadInt(atom.atoms.size)
                 val atomType = Type.getInternalName(Atom::class.java)
                 val arr = mv.newLocal(Type.getObjectType("[$atomType"))
                 mv.visitTypeInsn(Opcodes.ANEWARRAY, atomType)
                 mv.visitVarInsn(Opcodes.ASTORE, arr)
                 atom.atoms.forEachIndexed { index, sub ->
                     mv.visitVarInsn(Opcodes.ALOAD, arr)
-                    generateLoadInt(index)
+                    emitLoadInt(index)
                     // Applicative order: in a value position (evalCalls), a reducible
                     // SCALAR call nested in the constructor is evaluated and its value
                     // stored — not quoted as a thunk. A multivalued call is left to the
@@ -836,7 +836,7 @@ open class FunctionGenerator(
                     // in the data — `(fmap-i (curry-a - 7) (Right 3))` answered
                     // `(Right ((curry-a - 7) 3))` instead of `(Right 4)` — while every other
                     // constructor argument was already being evaluated here. The head may hold a
-                    // compiled lambda or an inert curried term; [generateLambdaCall] discriminates
+                    // compiled lambda or an inert curried term; [emitLambdaCall] discriminates
                     // at run time, and a term nothing rewrites comes back inert, which is the
                     // quoted shape anyway.
                     val arrowHeadedCall = ((sub as? Expression)?.atoms?.firstOrNull() as? Variable)
@@ -847,7 +847,7 @@ open class FunctionGenerator(
                             arrowHeadedCall ||
                             (appliedLambdaResult != null && appliedLambdaResult.returnType !is SeqType))
                     ) {
-                        generateAtom(mv, sub, null, false)
+                        emitAtom(mv, sub, null, false)
                         if (subType is GroundedType && subType.isGroundedValue()) {
                             wrapValueOnStackInGrounded(subType)
                         } else if (arrowHeadedCall) {
@@ -865,14 +865,14 @@ open class FunctionGenerator(
                             )
                         }
                     } else {
-                        generateQuoteTerm(mv, sub, evalCalls)
+                        emitQuoteTerm(mv, sub, evalCalls)
                     }
                     mv.visitInsn(Opcodes.AASTORE)
                 }
                 mv.visitVarInsn(Opcodes.ALOAD, arr)
                 mv.visitInsn(Opcodes.ACONST_NULL) // type
                 mv.visitInsn(Opcodes.ACONST_NULL) // resolved symbol
-                generateLoadInt(6)
+                emitLoadInt(6)
                 mv.visitInsn(Opcodes.ACONST_NULL)
                 mv.visitMethodInsn(
                     Opcodes.INVOKESPECIAL,
@@ -887,7 +887,7 @@ open class FunctionGenerator(
                 mv.visitInsn(Opcodes.DUP)
                 mv.visitLdcInsn(atom.name)
                 mv.visitInsn(Opcodes.ACONST_NULL)
-                generateLoadInt(2)
+                emitLoadInt(2)
                 mv.visitInsn(Opcodes.ACONST_NULL)
                 mv.visitMethodInsn(
                     Opcodes.INVOKESPECIAL,
@@ -903,7 +903,7 @@ open class FunctionGenerator(
                 mv.visitInsn(Opcodes.DUP)
                 mv.visitLdcInsn(atom.value)
                 mv.visitInsn(Opcodes.ACONST_NULL)
-                generateLoadInt(2)
+                emitLoadInt(2)
                 mv.visitInsn(Opcodes.ACONST_NULL)
                 mv.visitMethodInsn(
                     Opcodes.INVOKESPECIAL,
@@ -919,7 +919,7 @@ open class FunctionGenerator(
                 mv.visitInsn(Opcodes.DUP)
                 when (val value = atom.value) {
                     is Int -> {
-                        generateLoadInt(value)
+                        emitLoadInt(value)
                         mv.visitMethodInsn(
                             Opcodes.INVOKESTATIC,
                             "java/lang/Integer",
@@ -968,7 +968,7 @@ open class FunctionGenerator(
                     else -> TODO("Not implemented yet grounded quote for $value")
                 }
                 mv.visitInsn(Opcodes.ACONST_NULL)
-                generateLoadInt(2)
+                emitLoadInt(2)
                 mv.visitInsn(Opcodes.ACONST_NULL)
                 mv.visitMethodInsn(
                     Opcodes.INVOKESPECIAL,
@@ -994,10 +994,10 @@ open class FunctionGenerator(
                     // Atom. This is what makes `(eval '(+ $x 1))` capture `$x`'s value.
                     mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Grounded::class.java))
                     mv.visitInsn(Opcodes.DUP)
-                    generateLoadVar(mv, param, function.params, isStatic, className)
+                    emitLoadVar(mv, param, function.params, isStatic, className)
                     boxIfNeeded(mv, paramType)
                     mv.visitInsn(Opcodes.ACONST_NULL)
-                    generateLoadInt(2)
+                    emitLoadInt(2)
                     mv.visitInsn(Opcodes.ACONST_NULL)
                     mv.visitMethodInsn(
                         Opcodes.INVOKESPECIAL,
@@ -1007,10 +1007,10 @@ open class FunctionGenerator(
                         false
                     )
                 } else {
-                    // Use generateLoadVar which handles function params, captured
-                    // lambda fields, AND falls back to generateNewVariable for
+                    // Use emitLoadVar which handles function params, captured
+                    // lambda fields, AND falls back to emitNewVariable for
                     // truly free pattern variables (when className == null).
-                    generateLoadVar(mv, atom, function.params, isStatic, className)
+                    emitLoadVar(mv, atom, function.params, isStatic, className)
                     if (paramType == GroundedType.ANY) {
                         // An `Any` parameter is an `Object` slot the compiler cannot narrow, and a
                         // quoted Expression holds `Atom[]` — so whatever it happens to carry must
@@ -1038,7 +1038,7 @@ open class FunctionGenerator(
                 // `JettaFunction` value; embedding that into the quoted
                 // expression keeps the call shape intact so the matcher / a
                 // downstream reduction can still see it.
-                generateAtom(mv, atom, null, false)
+                emitAtom(mv, atom, null, false)
                 // …but a quoted `Expression` holds `Atom[]`, and a `JettaFunction` is not an Atom,
                 // so storing it raw threw `ArrayStoreException` the moment the quote was built —
                 // `(unknown-head (let $y $x $y))` was enough, since a `let` IS an applied lambda.
@@ -1054,7 +1054,7 @@ open class FunctionGenerator(
                 // fold here keeps quoted/data positions structurally comparable
                 // to whatever `(get-type …)` produces at runtime, without
                 // needing a separate runtime ArrowType-construction path.
-                generateQuote(mv, Expression(listOf(Special(Predefined.ARROW)) + atom.types))
+                emitQuote(mv, Expression(listOf(Special(Predefined.ARROW)) + atom.types))
             }
 
             else -> TODO("Not implemented yet $atom")
@@ -1114,8 +1114,8 @@ open class FunctionGenerator(
         mv.visitInsn(Opcodes.DUP)
         mv.visitJumpInsn(Opcodes.IFNULL, cont)
         // Non-null: the `(Error …)` atom is this call's only result — pop the Matcher frame and
-        // return it (generateReturn ARETURNs it for the scalar-Atom return type).
-        generateReturn(mv)
+        // return it (emitReturn ARETURNs it for the scalar-Atom return type).
+        emitReturn(mv)
         mv.visitLabel(cont)
         mv.visitInsn(Opcodes.POP)
     }
@@ -1128,7 +1128,7 @@ open class FunctionGenerator(
      * UNIFY with it. Emit, at entry: `reduceRelationalIfFree(space, fn, args)` — which returns the
      * relational bag when an argument is a bare unbound Variable, else null to proceed with the
      * normal functional dispatch. On a non-null result, pop the entry frame (balance the push in
-     * [generate]) and return it. The narrow shape trigger keeps purely-relational functions
+     * [emit]) and return it. The narrow shape trigger keeps purely-relational functions
      * (`(green $x)`, needing applicative arg reduction) and constant-only functions (which already
      * fall through to `reduceOrInert`) on their existing paths.
      */
@@ -1151,13 +1151,13 @@ open class FunctionGenerator(
         val proceed = Label()
         mv.visitInsn(Opcodes.DUP)
         mv.visitJumpInsn(Opcodes.IFNULL, proceed)
-        generatePop(mv) // balance the entry Matcher.push() before the early return
+        emitPop(mv) // balance the entry Matcher.push() before the early return
         mv.visitInsn(Opcodes.ARETURN)
         mv.visitLabel(proceed)
         mv.visitInsn(Opcodes.POP) // discard the null; fall through to functional dispatch
     }
 
-    private fun generateMatch(mv: LocalVariablesSorter, match: Match) {
+    private fun emitMatch(mv: LocalVariablesSorter, match: Match) {
         // A Match whose clauses are provably mutually exclusive (FunctionRewriter did not
         // mark the function multivalued) has at most one matching branch, so it compiles to
         // a scalar dispatch — an if-else chain returning each branch value directly, with no
@@ -1165,7 +1165,7 @@ open class FunctionGenerator(
         // (ev/d/lookup) take this path and thus participate in plain arithmetic / deep
         // composition instead of dragging the List machinery.
         if ((function as? FunctionDefinition)?.isMultivalued() == false) {
-            generateScalarMatch(mv, match)
+            emitScalarMatch(mv, match)
             return
         }
         maybeEmitRelationalPrologue(mv, match)
@@ -1173,7 +1173,7 @@ open class FunctionGenerator(
         val returnType = match.returnType
             ?: match.branches.firstNotNullOfOrNull { it.body.type }
             ?: GroundedType.ATOM
-        generateLoadInt(match.branches.size)
+        emitLoadInt(match.branches.size)
         mv.visitTypeInsn(Opcodes.NEW, "java/util/ArrayList")
         val resultVar = mv.newLocal(Type.getObjectType("java/util/ArrayList"))
         mv.visitInsn(Opcodes.DUP)
@@ -1204,18 +1204,18 @@ open class FunctionGenerator(
             v
         } else -1
 
-        match.branches.forEach { branch -> generateMatchBranch(mv, branch, returnType, resultVar, matchedVar) }
+        match.branches.forEach { branch -> emitMatchBranch(mv, branch, returnType, resultVar, matchedVar) }
 
         if (matchedVar >= 0) {
             val skip = Label()
             mv.visitVarInsn(Opcodes.ILOAD, matchedVar)
             mv.visitJumpInsn(Opcodes.IFNE, skip)
-            generateNonReductionFallback(mv, funcName!!, resultVar)
+            emitNonReductionFallback(mv, funcName!!, resultVar)
             mv.visitLabel(skip)
         }
 
         mv.visitVarInsn(Opcodes.ALOAD, resultVar)
-        generatePop(mv)
+        emitPop(mv)
         mv.visitInsn(Opcodes.ARETURN)
     }
 
@@ -1223,25 +1223,25 @@ open class FunctionGenerator(
      * Scalar (single-valued) Match: an if-else chain over the branches, each returning its
      * body directly via the `doReturn` path (which coerces to the function return type and,
      * for an `if` body, fans out into a nested return-chain — no join, no List). The
-     * counterpart to the multivalued [generateMatch] for functions FunctionRewriter proved
+     * counterpart to the multivalued [emitMatch] for functions FunctionRewriter proved
      * deterministic.
      */
-    private fun generateScalarMatch(mv: LocalVariablesSorter, match: Match) {
+    private fun emitScalarMatch(mv: LocalVariablesSorter, match: Match) {
         emitLineNumber(match)
-        match.branches.forEach { branch -> generateScalarMatchBranch(mv, branch) }
-        generateScalarNoMatchFallback(mv)
+        match.branches.forEach { branch -> emitScalarMatchBranch(mv, branch) }
+        emitScalarNoMatchFallback(mv)
     }
 
-    private fun generateScalarMatchBranch(mv: LocalVariablesSorter, branch: MatchBranch) {
+    private fun emitScalarMatchBranch(mv: LocalVariablesSorter, branch: MatchBranch) {
         val elseLabel = Label()
         emitBranchGuard(mv, branch, elseLabel)
         val savedLocals = enterDestructuring(mv, branch)
-        // doReturn=true: generateAtom coerces the value to the return type and emits the
+        // doReturn=true: emitAtom coerces the value to the return type and emits the
         // return; an `if` body recurses per-arm (each arm coerces + returns), so a value-if
         // with heterogeneous arms never needs a join.
         val prev = scalarReturnCoercion
         scalarReturnCoercion = true
-        generateAtom(mv, branch.body, null, doReturn = true)
+        emitAtom(mv, branch.body, null, doReturn = true)
         scalarReturnCoercion = prev
         restoreDestructuring(savedLocals)
         // elseLabel is a jump target when EITHER a cond guard OR a visibility guard was emitted.
@@ -1254,7 +1254,7 @@ open class FunctionGenerator(
      * `(funcName args…)` (an Expression IS an Atom). A primitive-typed function cannot
      * represent that inert form, so a non-matching input is a type error there — throw.
      */
-    private fun generateScalarNoMatchFallback(mv: LocalVariablesSorter) {
+    private fun emitScalarNoMatchFallback(mv: LocalVariablesSorter) {
         val returnType = function.returnType
         val funcName = (function as? FunctionDefinition)?.name
         if (funcName != null && !(returnType is GroundedType && returnType.isGroundedValue())) {
@@ -1267,7 +1267,7 @@ open class FunctionGenerator(
                 "(Ljava/lang/String;[Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Expression;",
                 false
             )
-            generateReturn(mv)
+            emitReturn(mv)
         } else {
             mv.visitTypeInsn(Opcodes.NEW, "java/lang/RuntimeException")
             mv.visitInsn(Opcodes.DUP)
@@ -1291,18 +1291,18 @@ open class FunctionGenerator(
      */
     private fun emitParamArgsArray(mv: LocalVariablesSorter) {
         val paramOffset = if (isStatic) 0 else 1
-        generateLoadInt(function.params.size)
+        emitLoadInt(function.params.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         function.params.forEachIndexed { i, param ->
             mv.visitInsn(Opcodes.DUP)
-            generateLoadInt(i)
+            emitLoadInt(i)
             val slot = i + paramOffset
             when (val t = param.type) {
                 GroundedType.INT, GroundedType.BOOLEAN -> {
-                    mv.visitVarInsn(Opcodes.ILOAD, slot); generateBoxingIfNeeded(t)
+                    mv.visitVarInsn(Opcodes.ILOAD, slot); emitBoxingIfNeeded(t)
                 }
-                GroundedType.LONG -> { mv.visitVarInsn(Opcodes.LLOAD, slot); generateBoxingIfNeeded(t) }
-                GroundedType.DOUBLE -> { mv.visitVarInsn(Opcodes.DLOAD, slot); generateBoxingIfNeeded(t) }
+                GroundedType.LONG -> { mv.visitVarInsn(Opcodes.LLOAD, slot); emitBoxingIfNeeded(t) }
+                GroundedType.DOUBLE -> { mv.visitVarInsn(Opcodes.DLOAD, slot); emitBoxingIfNeeded(t) }
                 GroundedType.ATOM -> {
                     mv.visitVarInsn(Opcodes.ALOAD, slot)
                     mv.visitMethodInsn(
@@ -1321,7 +1321,7 @@ open class FunctionGenerator(
 
     /**
      * Non-reduction fallback for equality dispatch when no compiled clause head
-     * matched (see [generateMatch]). Reconstructs `(funcName param0 param1 …)` from
+     * matched (see [emitMatch]). Reconstructs `(funcName param0 param1 …)` from
      * the local slots — Atom params run through [Matcher.resolveBinding] so caller
      * free variables appear as their bound values; primitive params loaded with
      * their typed opcode and boxed — then hands it to
@@ -1333,7 +1333,7 @@ open class FunctionGenerator(
      * into the result list — each element a `BoundAtom` the enclosing
      * `flat-map?`/`map?` foliates per branch.
      */
-    private fun generateNonReductionFallback(mv: LocalVariablesSorter, funcName: String, resultVar: Int) {
+    private fun emitNonReductionFallback(mv: LocalVariablesSorter, funcName: String, resultVar: Int) {
         mv.visitVarInsn(Opcodes.ALOAD, resultVar)
         mv.visitLdcInsn(moduleSpaceName)
         mv.visitLdcInsn(funcName)
@@ -1390,7 +1390,7 @@ open class FunctionGenerator(
             mv.visitVarInsn(Opcodes.ASTORE, i + paramOffset)
         }
         val label = Label()
-        generateBooleanExpr(mv, cond, label)
+        emitBooleanExpr(mv, cond, label)
         mv.visitLabel(label)
         mv.visitInsn(Opcodes.ICONST_1)
         mv.visitJumpInsn(Opcodes.IF_ICMPNE, elseLabel)
@@ -1416,7 +1416,7 @@ open class FunctionGenerator(
                     "()Ljava/util/List;",
                     false
                 )
-                generateLoadInt(mv, pathIndex)
+                emitLoadInt(mv, pathIndex)
                 mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, "java/util/List", "get", "(I)Ljava/lang/Object;", true)
                 mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Atom")
             }
@@ -1431,13 +1431,13 @@ open class FunctionGenerator(
         destructuredLocals.putAll(savedLocals)
     }
 
-    private fun generateMatchBranch(mv: LocalVariablesSorter, branch: MatchBranch, resultType: Atom, resultVar: Int, matchedVar: Int) {
+    private fun emitMatchBranch(mv: LocalVariablesSorter, branch: MatchBranch, resultType: Atom, resultVar: Int, matchedVar: Int) {
         val elseLabel = Label()
         emitBranchGuard(mv, branch, elseLabel)
         val savedLocals = enterDestructuring(mv, branch)
 
         mv.visitVarInsn(Opcodes.ALOAD, resultVar)
-        generateAtom(mv, branch.body, null, false)
+        emitAtom(mv, branch.body, null, false)
 
         // If the branch body produces a List (SeqType), flatten it into the result
         // using addAll instead of add. This handles match/flat-map branches that
@@ -1462,7 +1462,7 @@ open class FunctionGenerator(
                     false
                 )
             } else {
-                generateBoxingIfNeeded(resultType)
+                emitBoxingIfNeeded(resultType)
             }
             mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, "java/util/List", "add", "(Ljava/lang/Object;)Z", true)
         }
@@ -1471,7 +1471,7 @@ open class FunctionGenerator(
         if (matchedVar >= 0) {
             // Reached only when this branch's guard passed (guarded branch) or
             // unconditionally (no guard) — record that a clause head matched so the
-            // non-reduction fallback in generateMatch is suppressed. Set regardless
+            // non-reduction fallback in emitMatch is suppressed. Set regardless
             // of how many results the body produced (the flag tracks guard passage,
             // not result count).
             mv.visitInsn(Opcodes.ICONST_1)
@@ -1481,22 +1481,22 @@ open class FunctionGenerator(
         restoreDestructuring(savedLocals)
 
         // elseLabel is a jump target when EITHER a cond guard OR a visibility guard was emitted;
-        // a hidden rule jumps here, leaving `matched` false so generateMatch emits the inert form.
+        // a hidden rule jumps here, leaving `matched` false so emitMatch emits the inert form.
         if (branch.cond != null || branch.sourceOrdinal >= 0) {
             mv.visitLabel(elseLabel)
         }
     }
 
 
-    private fun generateSeq(mv: LocalVariablesSorter, arguments: List<Atom>, type: Atom) {
-        generateLoadInt(arguments.size)
+    private fun emitSeq(mv: LocalVariablesSorter, arguments: List<Atom>, type: Atom) {
+        emitLoadInt(arguments.size)
         val elementType = (type as SeqType).elementType
         val arr = mv.newLocal(Type.getObjectType("[${elementType.toJvmType(true)};"))
         mv.visitTypeInsn(Opcodes.ANEWARRAY, elementType.toJvmType(true).drop(1).dropLast(1))
         mv.visitVarInsn(Opcodes.ASTORE, arr)
         mv.visitVarInsn(Opcodes.ALOAD, arr)
         arguments.forEachIndexed { index, arg ->
-            generateLoadInt(index)
+            emitLoadInt(index)
             val argType = arg.type
             if (elementType is GroundedType && elementType.isGroundedValue() &&
                 !(argType is GroundedType && argType.isGroundedValue())
@@ -1506,18 +1506,18 @@ open class FunctionGenerator(
                 // arm, whose type is Atom while the seq's element type comes from the other
                 // (List) arm. Unwrap the Grounded to its raw value and re-box to the element
                 // type so the singleton list is element-compatible with the other arm's List
-                // (mirrors generateMatchBranch's scalar-result coercion). Without this the
+                // (mirrors emitMatchBranch's scalar-result coercion). Without this the
                 // consuming map?/flat-map? lambda unboxes the element and hits a
                 // Grounded→Number ClassCastException.
-                generateAtom(mv, arg, null, false)
+                emitAtom(mv, arg, null, false)
                 unwrapGroundedToPrimitive(mv, elementType)
-                generateBoxingIfNeeded(elementType)
+                emitBoxingIfNeeded(elementType)
             } else {
-                // Route the element load through generateAtom (not the raw generateLoad) so a
+                // Route the element load through emitAtom (not the raw emitLoad) so a
                 // destructured-pattern local loads from its slot rather than being looked up
-                // as a function parameter. Literals still take the `else -> generateLoad`
+                // as a function parameter. Literals still take the `else -> emitLoad`
                 // path; needBoxing boxes primitives / leaves Atom references untouched.
-                generateAtom(mv, arg, null, false, needBoxing = true)
+                emitAtom(mv, arg, null, false, needBoxing = true)
             }
             mv.visitInsn(Opcodes.AASTORE)
             mv.visitVarInsn(Opcodes.ALOAD, arr)
@@ -1533,16 +1533,16 @@ open class FunctionGenerator(
 
     /**
      * Emit a grounded VALUE arg wrapped in a `Grounded` Atom: `new Grounded(box(value))`.
-     * Used when a primitive/String arg reaches an Atom-typed parameter (see [generateCall]) —
+     * Used when a primitive/String arg reaches an Atom-typed parameter (see [emitCall]) —
      * mirrors the capture-into-quote path so both produce the same runtime Atom shape.
      */
-    private fun generateGroundedValueArg(mv: LocalVariablesSorter, arg: Atom, type: GroundedType) {
+    private fun emitGroundedValueArg(mv: LocalVariablesSorter, arg: Atom, type: GroundedType) {
         mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Grounded::class.java))
         mv.visitInsn(Opcodes.DUP)
-        generateAtom(mv, arg, null, false)
-        generateBoxingIfNeeded(type)
+        emitAtom(mv, arg, null, false)
+        emitBoxingIfNeeded(type)
         mv.visitInsn(Opcodes.ACONST_NULL)
-        generateLoadInt(mv, 2)
+        emitLoadInt(mv, 2)
         mv.visitInsn(Opcodes.ACONST_NULL)
         mv.visitMethodInsn(
             Opcodes.INVOKESPECIAL,
@@ -1575,7 +1575,7 @@ open class FunctionGenerator(
         val btIsValue = bt is GroundedType && bt.isGroundedValue()
         // Whether the body actually left a REFERENCE on the stack — the real JVM shape, not the
         // node's resolved type. A lambda-call typed Any/Atom is unboxed to its arrow-return
-        // primitive by generateLambdaCall, so the node type can lie (see [stackShapeType]).
+        // primitive by emitLambdaCall, so the node type can lie (see [stackShapeType]).
         val stackIsRef = stackShapeType(atom)?.isGroundedValue() != true
         when {
             // BOX: a grounded VALUE on the stack where a reference (Atom) is returned — wrap
@@ -1609,14 +1609,14 @@ open class FunctionGenerator(
 
     /** Box the primitive on top of the stack and wrap it in a `Grounded` (a valid Atom). */
     private fun wrapValueOnStackInGrounded(type: GroundedType) {
-        generateBoxingIfNeeded(type)
+        emitBoxingIfNeeded(type)
         val tmp = mv.newLocal(Type.getObjectType("java/lang/Object"))
         mv.visitVarInsn(Opcodes.ASTORE, tmp)
         mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Grounded::class.java))
         mv.visitInsn(Opcodes.DUP)
         mv.visitVarInsn(Opcodes.ALOAD, tmp)
         mv.visitInsn(Opcodes.ACONST_NULL)
-        generateLoadInt(mv, 2)
+        emitLoadInt(mv, 2)
         mv.visitInsn(Opcodes.ACONST_NULL)
         mv.visitMethodInsn(
             Opcodes.INVOKESPECIAL,
@@ -1627,7 +1627,7 @@ open class FunctionGenerator(
         )
     }
 
-    private fun generateBoxingIfNeeded(type: Atom) {
+    private fun emitBoxingIfNeeded(type: Atom) {
         val (owner, name, desc) = when (type) {
             GroundedType.INT -> Triple("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;")
             GroundedType.BOOLEAN -> Triple("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;")
@@ -1638,7 +1638,7 @@ open class FunctionGenerator(
         mv.visitMethodInsn(Opcodes.INVOKESTATIC, owner, name, desc, false)
     }
 
-    private fun generateCall(
+    private fun emitCall(
         mv: LocalVariablesSorter,
         functionName: String,
         arguments: List<Atom>,
@@ -1646,11 +1646,11 @@ open class FunctionGenerator(
     ) {
         val (jvmSymbol, _) = resolved ?: throw UnresolvedSymbolError(functionName)
         if (resolved.alternatives.isNotEmpty()) {
-            generateMultiOwnerCall(mv, jvmSymbol, resolved.alternatives, arguments)
+            emitMultiOwnerCall(mv, jvmSymbol, resolved.alternatives, arguments)
             return
         }
         arguments.forEachIndexed { index, arg ->
-            generateArgument(mv, jvmSymbol, index, arg)
+            emitArgument(mv, jvmSymbol, index, arg)
         }
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
@@ -1668,7 +1668,7 @@ open class FunctionGenerator(
     }
 
     /** Emit argument [index] of a call to [jvmSymbol], coerced to that parameter's shape. */
-    private fun generateArgument(
+    private fun emitArgument(
         mv: LocalVariablesSorter,
         jvmSymbol: JvmMethod,
         index: Int,
@@ -1682,18 +1682,18 @@ open class FunctionGenerator(
             // parameter — push the primitive constant, not the Symbol object, which the
             // verifier rejects at the INVOKESTATIC call against a `Z` parameter. Mirror of
             // the Bool-return case above; sibling to `pushComparisonOperand`'s literal path.
-            generateLoadBoolean(arg.name == "True")
+            emitLoadBoolean(arg.name == "True")
         } else if (jvmSymbol.isParameterInertAtom(index) && arg is Expression && isForcedHeldParam(arg)) {
             // `(__force $x)` over a parameter this function holds unevaluated, landing in a slot the
             // callee holds too: the callee wants the term, which is what `$x` already is. Quoting
             // the call instead would hand over the literal `(__force …)`.
-            generateAtom(mv, arg.atoms[1], null, false)
+            emitAtom(mv, arg.atoms[1], null, false)
         } else if (jvmSymbol.isParameterInertAtom(index) && arg is Expression) {
             // A FULLY-INERT Atom parameter (e.g. `get-type`): the argument must reach the
             // method un-reduced, so quote the whole term structurally (evalCalls=false ⇒ no
             // nested sub-call is evaluated). This is what makes `(get-type (Cons 0 (Cons 1
             // Nil)))` and `(get-type (drop (Cons 1 Nil)))` type-check the un-reduced
-            // application; the plain-`generateAtom` path below would instead take the
+            // application; the plain-`emitAtom` path below would instead take the
             // `evalCalls=true` quote path and evaluate any `resolved != null` sub-application
             // (in d3 `Cons` is `resolved` via the `drop` rule, collapsing the term to `Nil`).
             //
@@ -1714,7 +1714,7 @@ open class FunctionGenerator(
             // eval-time check is unconditional there as it is here; `!(pragma! type-check auto)`
             // gates something else — an extra TOP-LEVEL pre-check that refuses to add an
             // all-error fact to the space and answers a run's errors without interpreting it.
-            generateQuote(mv, arg, typeCheck = false)
+            emitQuote(mv, arg, typeCheck = false)
         } else if (index in jvmSymbol.templateAtomParams && arg is Expression && isTemplate(arg)) {
             // A parameter a USER function declares literally `Atom`, handed a TEMPLATE — a term
             // carrying a variable nothing in scope binds, so there is no value to compute. Quote it
@@ -1722,10 +1722,10 @@ open class FunctionGenerator(
             // for why the same declaration does NOT suppress reduction of a computable argument:
             // `(: ift (-> Bool Atom %Undefined%))` over `(add-atom &kb (Green $x))` has to perform
             // the write, since JeTTa does not re-reduce a returned atom the way hyperon does.
-            generateQuote(mv, arg)
+            emitQuote(mv, arg)
         } else if (jvmSymbol.isParameterAtomType(index) && arg is Symbol && arg.name.startsWith("&")) {
             // A SPACE reference passed to a parameter the callee declares `Atom`. In a value
-            // position a `&`-name is lowered to a bare String (`generateLoad`'s Symbol arm — the
+            // position a `&`-name is lowered to a bare String (`emitLoad`'s Symbol arm — the
             // convention every space-taking BUILTIN reads, since their space parameter is typed
             // `Object`). A user function is different: its descriptor says `Atom`, and `Atom` is an
             // INTERFACE, so the verifier does not reject the String — it travels in as one and
@@ -1738,7 +1738,7 @@ open class FunctionGenerator(
             // happily. `&self` is resolved HERE to the owning module's space name, as the String
             // convention does — a `Symbol("&self")` would instead be re-resolved against whichever
             // program is running, which is not the module that wrote it.
-            generateQuote(mv, Symbol(if (arg.name == Predefined.SELF) moduleSpaceName else arg.name))
+            emitQuote(mv, Symbol(if (arg.name == Predefined.SELF) moduleSpaceName else arg.name))
         } else if (jvmSymbol.isParameterAtomType(index) && argType is GroundedType && argType.isGroundedValue()) {
                 // A grounded VALUE reaching an `Atom`-typed parameter is evaluated, boxed and
                 // wrapped in a `Grounded` — which IS an Atom, where a bare box (Integer) is not,
@@ -1758,9 +1758,9 @@ open class FunctionGenerator(
                 // "declared literally Atom" as a fact of the DECLARATION, rather than inferring it
                 // from the erased descriptor, is the fix that would serve both; until then this
             // side of the trade is the one that matches the reference interpreter more often.
-            generateGroundedValueArg(mv, arg, argType)
+            emitGroundedValueArg(mv, arg, argType)
         } else {
-            generateAtom(mv, arg, null, false, jvmSymbol.doesParameterHaveAnyType(index))
+            emitAtom(mv, arg, null, false, jvmSymbol.doesParameterHaveAnyType(index))
             narrowArgumentToExpression(mv, jvmSymbol, index, argType)
             unwrapArgumentToPrimitive(mv, jvmSymbol, index, argType)
         }
@@ -1832,7 +1832,7 @@ open class FunctionGenerator(
      * The arguments go into locals rather than being re-emitted per owner: they must be evaluated
      * ONCE, or an argument with an effect (`(dup (add-atom! …))`) would perform it N times.
      */
-    private fun generateMultiOwnerCall(
+    private fun emitMultiOwnerCall(
         mv: LocalVariablesSorter,
         primary: JvmMethod,
         alternatives: List<JvmMethod>,
@@ -1840,7 +1840,7 @@ open class FunctionGenerator(
     ) {
         val paramTypes = Type.getArgumentTypes(primary.descriptor)
         val argSlots = arguments.mapIndexed { index, arg ->
-            generateArgument(mv, primary, index, arg)
+            emitArgument(mv, primary, index, arg)
             val type = paramTypes[index]
             val slot = mv.newLocal(type)
             mv.visitVarInsn(type.getOpcode(Opcodes.ISTORE), slot)
@@ -1849,12 +1849,12 @@ open class FunctionGenerator(
         val owners = listOf(primary) + alternatives
         val returnType = Type.getReturnType(primary.descriptor)
         val bag = mv.newLocal(Type.getObjectType("[Ljava/lang/Object;"))
-        generateLoadInt(owners.size)
+        emitLoadInt(owners.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         mv.visitVarInsn(Opcodes.ASTORE, bag)
         owners.forEachIndexed { index, owner ->
             mv.visitVarInsn(Opcodes.ALOAD, bag)
-            generateLoadInt(index)
+            emitLoadInt(index)
             argSlots.forEach { (slot, type) -> mv.visitVarInsn(type.getOpcode(Opcodes.ILOAD), slot) }
             mv.visitMethodInsn(Opcodes.INVOKESTATIC, owner.owner, owner.name, owner.descriptor, false)
             boxJvmPrimitive(returnType)
@@ -1872,7 +1872,7 @@ open class FunctionGenerator(
 
     /**
      * Box the primitive on top of the stack for storage in an `Object[]`, driven by the JVM
-     * [type] rather than a MeTTa type (the sibling [generateBoxingIfNeeded] works off a
+     * [type] rather than a MeTTa type (the sibling [emitBoxingIfNeeded] works off a
      * `GroundedType`). A reference is already storable and is left alone.
      */
     private fun boxJvmPrimitive(type: Type) {
@@ -1898,13 +1898,13 @@ open class FunctionGenerator(
      * indy lambda metafactory); the args are packed into an `Object[]`; then
      * `INVOKEINTERFACE JettaFunction.apply` invokes the body.
      */
-    private fun generateInlineLambdaCall(mv: LocalVariablesSorter, lambda: Lambda, arguments: List<Atom>) {
-        generateAtom(mv, lambda, null, false)
-        generateLoadInt(arguments.size)
+    private fun emitInlineLambdaCall(mv: LocalVariablesSorter, lambda: Lambda, arguments: List<Atom>) {
+        emitAtom(mv, lambda, null, false)
+        emitLoadInt(arguments.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         arguments.forEachIndexed { i, arg ->
             mv.visitInsn(Opcodes.DUP)
-            generateLoadInt(i)
+            emitLoadInt(i)
             val argType = arg.type as? GroundedType
             val paramType = lambda.params.getOrNull(i)?.type
             if ((paramType == GroundedType.ATOM || paramType == GroundedType.EXPRESSION) &&
@@ -1912,9 +1912,9 @@ open class FunctionGenerator(
             ) {
                 // A value bound to an `Atom` lambda parameter — `(let* (($X $N)) …)` over an `Int`
                 // `$N` — must arrive as an Atom; a bare Integer failed the body's cast (iter).
-                generateGroundedValueArg(mv, arg, argType)
+                emitGroundedValueArg(mv, arg, argType)
             } else {
-                generateAtom(mv, arg, null, false)
+                emitAtom(mv, arg, null, false)
                 boxIfNeeded(mv, argType)
             }
             mv.visitInsn(Opcodes.AASTORE)
@@ -1939,19 +1939,19 @@ open class FunctionGenerator(
      * the dispatcher invokes `JettaFunction.apply` if the head is a compiled
      * lambda; otherwise it builds an inert `(head args…)` Expression.
      */
-    private fun generateDispatchCall(mv: LocalVariablesSorter, variable: Variable, arguments: List<Atom>) {
+    private fun emitDispatchCall(mv: LocalVariablesSorter, variable: Variable, arguments: List<Atom>) {
         val slot = destructuredLocals[variable.name]
         if (slot != null) {
             mv.visitVarInsn(Opcodes.ALOAD, slot)
         } else {
-            generateLoadVar(mv, variable, function.params, isStatic, className)
+            emitLoadVar(mv, variable, function.params, isStatic, className)
         }
-        generateLoadInt(arguments.size)
+        emitLoadInt(arguments.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         arguments.forEachIndexed { i, arg ->
             mv.visitInsn(Opcodes.DUP)
-            generateLoadInt(i)
-            generateAtom(mv, arg, null, false)
+            emitLoadInt(i)
+            emitAtom(mv, arg, null, false)
             boxIfNeeded(mv, arg.type as? GroundedType)
             mv.visitInsn(Opcodes.AASTORE)
         }
@@ -1968,7 +1968,7 @@ open class FunctionGenerator(
      * Dispatch a `(head args…)` application whose head is not a statically-callable Symbol/
      * Variable slot — either an Expression head (a curried call such as `(((curry +) 2) 3)`) or
      * a Special-`=` head in a value position (the increment-C `=`-redex `(= a b)`). Mirrors
-     * [generateDispatchCall] but pushes the head as a quoted Atom rather than loading a variable
+     * [emitDispatchCall] but pushes the head as a quoted Atom rather than loading a variable
      * slot: the head is quoted with `evalCalls = true` so any reducible scalar call nested in it
      * keeps its value-position semantics, args are packed and boxed exactly as for variable-head
      * dispatch, and the whole `(head args…)` is dispatched through the
@@ -1976,7 +1976,7 @@ open class FunctionGenerator(
      * rewrites it via space `(= …)` rules (+ the registry / `=`-operand steps) or, if nothing
      * applies, returns it inert.
      */
-    private fun generateExpressionHeadDispatchCall(mv: LocalVariablesSorter, atom: Expression) {
+    private fun emitExpressionHeadDispatchCall(mv: LocalVariablesSorter, atom: Expression) {
         val head = atom.atoms.first()
         val arguments = atom.atoms.drop(1)
         // A head that is a RESOLVED, single-valued call is EVALUATED, and its value becomes the
@@ -1994,17 +1994,17 @@ open class FunctionGenerator(
         val headExpr = head as? Expression
         val headResolved = headExpr?.resolved
         if (headResolved != null && !headResolved.isMultiValued) {
-            generateAtom(mv, head, null, false)
+            emitAtom(mv, head, null, false)
             boxIfNeeded(mv, head.type as? GroundedType)
         } else {
-            generateQuote(mv, head, evalCalls = true)
+            emitQuote(mv, head, evalCalls = true)
         }
-        generateLoadInt(arguments.size)
+        emitLoadInt(arguments.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         arguments.forEachIndexed { i, arg ->
             mv.visitInsn(Opcodes.DUP)
-            generateLoadInt(i)
-            generateAtom(mv, arg, null, false)
+            emitLoadInt(i)
+            emitAtom(mv, arg, null, false)
             boxIfNeeded(mv, arg.type as? GroundedType)
             mv.visitInsn(Opcodes.AASTORE)
         }
@@ -2033,7 +2033,7 @@ open class FunctionGenerator(
      * So the head is discriminated at runtime: a real `JettaFunction` takes the interface call,
      * anything else goes through the [net.singularity.jetta.runtime.functions.JettaCallSite]
      * dispatcher, which rewrites `(head args…)` by the space rules — the same treatment a head with
-     * no static arrow already gets in [generateDispatchCall]. Routing EVERY arrow-typed head
+     * no static arrow already gets in [emitDispatchCall]. Routing EVERY arrow-typed head
      * through the dispatcher instead is not equivalent and was measured: it loses the 13
      * genuine-lambda cases in `LambdaTest`/`HigherOrderPredicateTest`, whose heads are compiled
      * lambdas the dispatcher cannot reproduce.
@@ -2042,18 +2042,18 @@ open class FunctionGenerator(
      * dispatcher, so both leave the same boxed shape and share the one trailing unbox to the
      * arrow's declared return type.
      */
-    private fun generateLambdaCall(mv: LocalVariablesSorter, variable: Variable, arguments: List<Atom>) {
+    private fun emitLambdaCall(mv: LocalVariablesSorter, variable: Variable, arguments: List<Atom>) {
         val index = function.getParameterIndex(variable)
         if (index < 0) throw IllegalArgumentException(variable.toString())
         val arrowType = variable.type as ArrowType
         // Pack arguments into Object[] for the JettaFunction SAM — once, into a local, since both
         // arms consume the same array and generating it per arm would duplicate the argument code.
-        generateLoadInt(arguments.size)
+        emitLoadInt(arguments.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         arguments.forEachIndexed { i, arg ->
             mv.visitInsn(Opcodes.DUP)
-            generateLoadInt(i)
-            generateAtom(mv, arg, null, false)
+            emitLoadInt(i)
+            emitAtom(mv, arg, null, false)
             boxIfNeeded(mv, arg.type as? GroundedType)
             mv.visitInsn(Opcodes.AASTORE)
         }
@@ -2091,7 +2091,7 @@ open class FunctionGenerator(
         }
     }
 
-    private fun generateReturn(mv: MethodVisitor) {
+    private fun emitReturn(mv: MethodVisitor) {
         // Only balance the entry push when this function actually established a frame.
         if (usesMatcher) {
             mv.visitMethodInsn(
@@ -2157,8 +2157,8 @@ open class FunctionGenerator(
 
     /**
      * Whether [atom] is a `(quote X)` form. Such a term is not a pattern to match against — it is a
-     * request to take `X` as DATA, which [generateAtom] honours by peeling the quote. See the
-     * comparison branch in [generateBooleanExpr], where treating one as a pattern made
+     * request to take `X` as DATA, which [emitAtom] honours by peeling the quote. See the
+     * comparison branch in [emitBooleanExpr], where treating one as a pattern made
      * `(== (quote $a) (quote $b))` compare the left side's VALUE with the right side's literal
      * `(quote …)` term, and so answer False for every input.
      *
@@ -2214,7 +2214,7 @@ open class FunctionGenerator(
      * Arguments of [atom] that may turn out to be an `(Error … (BadArgType …))` at run time: an
      * unreducible arithmetic form with a SYMBOL operand, whose verdict depends on a `:` declaration
      * in the space and therefore on the run's position (see
-     * [generateInertArithmeticWithTypeCheck]).
+     * [emitInertArithmeticWithTypeCheck]).
      */
     private fun runtimeErrorableOperands(atom: Expression): List<Expression> =
         atom.atoms.drop(1).filterIsInstance<Expression>().filter { operand ->
@@ -2262,10 +2262,10 @@ open class FunctionGenerator(
     }
 
     /**
-     * The [GroundedType] `generateAtom(operand, doReturn=false)` actually leaves on the JVM
+     * The [GroundedType] `emitAtom(operand, doReturn=false)` actually leaves on the JVM
      * stack — which is NOT always `operand.type`. A call whose head is a Variable carrying an
-     * `ArrowType` is emitted by [generateLambdaCall], which unboxes the result to the arrow's
-     * *return* type; an inline `((\ …) …)` is emitted by [generateInlineLambdaCall], which
+     * `ArrowType` is emitted by [emitLambdaCall], which unboxes the result to the arrow's
+     * *return* type; an inline `((\ …) …)` is emitted by [emitInlineLambdaCall], which
      * unboxes to the Lambda's `returnType`. In both cases the call *node's* own resolved type
      * can be `Any`/`Atom` (a reference) while the value on the stack is a raw primitive.
      *
@@ -2273,7 +2273,7 @@ open class FunctionGenerator(
      * from `operand.type` (the node type) disagrees with what the producer emitted, so a
      * `Bool`-returning `($cond $x)` under an `Any` node was unboxed to `int` and then handed to
      * `isTruthy(Object)` unboxed → VerifyError. This is the single authoritative mirror of the
-     * value-shaping in [generateAtom]'s Expression dispatch (see :237-327).
+     * value-shaping in [emitAtom]'s Expression dispatch (see :237-327).
      */
     private fun stackShapeType(operand: Atom): GroundedType? {
         if (operand is Expression) {
@@ -2281,7 +2281,7 @@ open class FunctionGenerator(
             // type says. The node keeps that element type (`is-space` is `@multivalued` but
             // declared `(-> Atom Bool)`), so reading the node type here would claim a raw
             // `boolean` is on the stack and skip the coercion the consumer needs. Same reality
-            // the boxing guard in [generateAtom] already accounts for.
+            // the boxing guard in [emitAtom] already accounts for.
             if (operand.resolved?.isMultiValued == true) return GroundedType.LIST
             val head = operand.atoms.firstOrNull()
             if (head is Variable && head.type is ArrowType)
@@ -2291,24 +2291,24 @@ open class FunctionGenerator(
         return operand.type as? GroundedType
     }
 
-    private fun generateBooleanExpr(mv: LocalVariablesSorter, expr: Atom, exit: Label) {
+    private fun emitBooleanExpr(mv: LocalVariablesSorter, expr: Atom, exit: Label) {
         emitLineNumber(expr)
         // Push one operand of a primitive comparison onto the stack. A MeTTa boolean is the
         // bare symbol `True`/`False` (not a `Grounded<Boolean>`), so when it appears as a
         // literal operand of a BOOLEAN comparison — e.g. the `True` in a rule LHS
         // `(= (ift True $then) …)`, lowered to `(== $param True)` — load the primitive
-        // constant directly. Otherwise it would go through generateAtom (pushing a Symbol)
+        // constant directly. Otherwise it would go through emitAtom (pushing a Symbol)
         // + coerceComparisonOperand, which unwraps it as a Grounded and CHECKCASTs on a
         // Symbol at runtime (ClassCastException).
         fun pushComparisonOperand(operand: Atom, elemType: GroundedType) {
             if (elemType == GroundedType.BOOLEAN && operand is Symbol &&
                 (operand.name == "True" || operand.name == "False")
             ) {
-                generateLoadBoolean(operand.name == "True")
+                emitLoadBoolean(operand.name == "True")
                 return
             }
             val label = Label()
-            generateAtom(mv, operand, label, false)
+            emitAtom(mv, operand, label, false)
             mv.visitLabel(label)
             coerceComparisonOperand(mv, stackShapeType(operand), elemType)
         }
@@ -2323,12 +2323,12 @@ open class FunctionGenerator(
         // through to the caller's `exit` label (placed immediately after, like the comparison
         // paths' explicit GOTO exit).
         fun pushValueAsCondition(operand: Atom) {
-            generateAtom(mv, operand, null, false)
+            emitAtom(mv, operand, null, false)
             // Re-box off the shape actually left on the stack, not the node type: a
-            // Bool-returning `($cond $x)` is unboxed to a primitive by generateLambdaCall
+            // Bool-returning `($cond $x)` is unboxed to a primitive by emitLambdaCall
             // even when its node resolved to Any — isTruthy(Object) needs the reference.
             stackShapeType(operand)?.takeIf { it.isGroundedValue() }
-                ?.let { generateBoxingIfNeeded(it) }
+                ?.let { emitBoxingIfNeeded(it) }
             mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
                 RuntimeNames.JETTA_PROGRAM,
@@ -2343,12 +2343,12 @@ open class FunctionGenerator(
         // operand is unreduced so the comparison is structural — so box it into its Grounded atom
         // (an int on the stack would fail the verifier at `equals`).
         fun pushComparisonOperandAsAtom(operand: Atom) {
-            generateAtom(mv, operand, null, false)
+            emitAtom(mv, operand, null, false)
             stackShapeType(operand)?.takeIf { it.isGroundedValue() }
                 ?.let { wrapValueOnStackInGrounded(it) }
         }
 
-        fun generateIntComparison(left: Atom, right: Atom, inverseOp: Int, elemType: GroundedType = GroundedType.INT) {
+        fun emitIntComparison(left: Atom, right: Atom, inverseOp: Int, elemType: GroundedType = GroundedType.INT) {
             pushComparisonOperand(left, elemType)
             pushComparisonOperand(right, elemType)
             val jumpIfFalse = Label()
@@ -2360,13 +2360,13 @@ open class FunctionGenerator(
             mv.visitJumpInsn(Opcodes.GOTO, exit)
         }
 
-        fun generateDoubleGt(left: Atom, right: Atom, branchOpcode: Int) {
+        fun emitDoubleGt(left: Atom, right: Atom, branchOpcode: Int) {
             val labelTrue = Label()
 
             // Push operands: left, then right
-            generateAtom(mv, left, null, false)
+            emitAtom(mv, left, null, false)
             coerceComparisonOperand(mv, stackShapeType(left), GroundedType.DOUBLE)
-            generateAtom(mv, right, null, false)
+            emitAtom(mv, right, null, false)
             coerceComparisonOperand(mv, stackShapeType(right), GroundedType.DOUBLE)
 
             // Compare the two doubles (result is int)
@@ -2394,14 +2394,14 @@ open class FunctionGenerator(
                     Predefined.NOT -> {
                         mv.visitInsn(Opcodes.ICONST_1)
                         val label = Label()
-                        generateBooleanExpr(mv, left, label)
+                        emitBooleanExpr(mv, left, label)
                         mv.visitLabel(label)
                         mv.visitInsn(Opcodes.ISUB)
                     }
 
                     Predefined.AND -> {
                         val label = Label()
-                        generateBooleanExpr(mv, left, label) // true or false on stack
+                        emitBooleanExpr(mv, left, label) // true or false on stack
                         mv.visitLabel(label)
                         mv.visitInsn(Opcodes.ICONST_0)
                         val next = Label()
@@ -2409,12 +2409,12 @@ open class FunctionGenerator(
                         mv.visitInsn(Opcodes.ICONST_0)
                         mv.visitJumpInsn(Opcodes.GOTO, exit)
                         mv.visitLabel(next)
-                        generateBooleanExpr(mv, right!!, exit)
+                        emitBooleanExpr(mv, right!!, exit)
                     }
 
                     Predefined.OR -> {
                         val label = Label()
-                        generateBooleanExpr(mv, left, label)
+                        emitBooleanExpr(mv, left, label)
                         mv.visitLabel(label)
                         mv.visitInsn(Opcodes.ICONST_0)
                         val next = Label()
@@ -2422,15 +2422,15 @@ open class FunctionGenerator(
                         mv.visitInsn(Opcodes.ICONST_1)
                         mv.visitJumpInsn(Opcodes.GOTO, exit)
                         mv.visitLabel(next)
-                        generateBooleanExpr(mv, right!!, exit)
+                        emitBooleanExpr(mv, right!!, exit)
                     }
 
                     Predefined.XOR -> {
                         val label1 = Label()
-                        generateBooleanExpr(mv, left, label1)
+                        emitBooleanExpr(mv, left, label1)
                         mv.visitLabel(label1)
                         val label2 = Label()
-                        generateBooleanExpr(mv, right!!, label2)
+                        emitBooleanExpr(mv, right!!, label2)
                         mv.visitLabel(label2)
                         mv.visitInsn(Opcodes.IADD)
                         mv.visitInsn(Opcodes.ICONST_2)
@@ -2440,9 +2440,9 @@ open class FunctionGenerator(
                     Predefined.COND_EQ -> {
                         val cmp = numericCompareType(left, right!!)
                         if (cmp == GroundedType.DOUBLE) {
-                            generateDoubleGt(left, right, Opcodes.IFEQ)
+                            emitDoubleGt(left, right, Opcodes.IFEQ)
                         } else if (cmp == GroundedType.INT || cmp == GroundedType.BOOLEAN) {
-                            generateIntComparison(left, right, Opcodes.IF_ICMPNE, cmp)
+                            emitIntComparison(left, right, Opcodes.IF_ICMPNE, cmp)
                         } else {
                             // Reference types (Atom, Symbol, etc.)
                             // If the right side is an Expression containing Variables,
@@ -2450,7 +2450,7 @@ open class FunctionGenerator(
                             // (e.g., (== $var0 (And $a $b)) should match (And X Y))
                             //
                             // A `(quote X)` right operand is excluded: it is not a pattern but a
-                            // request for X as DATA, which the left side's `generateAtom` grants by
+                            // request for X as DATA, which the left side's `emitAtom` grants by
                             // peeling the quote. Treating it as a pattern made the two sides mean
                             // different things — `(== (quote $a) (quote $b))`, which is how the
                             // reference `noreduce-eq` is written, compared `$a`'s VALUE against the
@@ -2459,9 +2459,9 @@ open class FunctionGenerator(
                             // until the reduction pattern blew the stack.
                             if (right is Expression && containsVariable(right) && !isQuoteForm(right)) {
                                 // Use Matcher.match(left, pattern) -> boolean
-                                generateAtom(mv, left, null, false)
+                                emitAtom(mv, left, null, false)
                                 // a PATTERN, not an application: it is not type-checked
-                                generateQuote(mv, right, typeCheck = false)
+                                emitQuote(mv, right, typeCheck = false)
                                 mv.visitMethodInsn(
                                     Opcodes.INVOKESTATIC,
                                     RuntimeNames.MATCHER,
@@ -2487,9 +2487,9 @@ open class FunctionGenerator(
                     Predefined.COND_NEQ -> {
                         val cmp = numericCompareType(left, right!!)
                         if (cmp == GroundedType.DOUBLE) {
-                            generateDoubleGt(left, right, Opcodes.IFNE)
+                            emitDoubleGt(left, right, Opcodes.IFNE)
                         } else if (cmp == GroundedType.INT || cmp == GroundedType.BOOLEAN) {
-                            generateIntComparison(left, right, Opcodes.IF_ICMPEQ, cmp)
+                            emitIntComparison(left, right, Opcodes.IF_ICMPEQ, cmp)
                         } else {
                             // Reference types — use !Object.equals()
                             pushComparisonOperandAsAtom(left)
@@ -2510,33 +2510,33 @@ open class FunctionGenerator(
 
                     Predefined.COND_GT -> {
                         if (orderingUsesDouble(left, right!!)) {
-                            generateDoubleGt(left, right, Opcodes.IFGT)
+                            emitDoubleGt(left, right, Opcodes.IFGT)
                         } else {
-                            generateIntComparison(left, right, Opcodes.IF_ICMPLE)
+                            emitIntComparison(left, right, Opcodes.IF_ICMPLE)
                         }
                     }
 
                     Predefined.COND_LT -> {
                         if (orderingUsesDouble(left, right!!)) {
-                            generateDoubleGt(left, right, Opcodes.IFLT)
+                            emitDoubleGt(left, right, Opcodes.IFLT)
                         } else {
-                            generateIntComparison(left, right, Opcodes.IF_ICMPGE)
+                            emitIntComparison(left, right, Opcodes.IF_ICMPGE)
                         }
                     }
 
                     Predefined.COND_GE -> {
                         if (orderingUsesDouble(left, right!!)) {
-                            generateDoubleGt(left, right, Opcodes.IFGE)
+                            emitDoubleGt(left, right, Opcodes.IFGE)
                         } else {
-                            generateIntComparison(left, right, Opcodes.IF_ICMPLT)
+                            emitIntComparison(left, right, Opcodes.IF_ICMPLT)
                         }
                     }
 
                     Predefined.COND_LE -> {
                         if (orderingUsesDouble(left, right!!)) {
-                            generateDoubleGt(left, right, Opcodes.IFLE)
+                            emitDoubleGt(left, right, Opcodes.IFLE)
                         } else {
-                            generateIntComparison(left, right, Opcodes.IF_ICMPGT)
+                            emitIntComparison(left, right, Opcodes.IF_ICMPGT)
                         }
                     }
 
@@ -2551,7 +2551,7 @@ open class FunctionGenerator(
 
             // A bare boolean literal used directly as a condition — `(if True …)` — must
             // leave the int 0/1 the caller's IF_ICMPNE expects, not the Symbol/Grounded
-            // object that generateAtom would push (which the verifier rejects against int).
+            // object that emitAtom would push (which the verifier rejects against int).
             // Ordinary conditions are comparison Expressions handled above; this covers the
             // constant-condition and boolean-valued-Grounded cases.
             is Symbol -> when (expr.name) {
@@ -2562,7 +2562,7 @@ open class FunctionGenerator(
             }
 
             is Grounded<*> -> if (expr.value is Boolean) {
-                generateLoadBoolean(expr.value as Boolean)
+                emitLoadBoolean(expr.value as Boolean)
             } else {
                 pushValueAsCondition(expr)
             }
@@ -2573,10 +2573,10 @@ open class FunctionGenerator(
         }
     }
 
-    private fun generateIf(mv: LocalVariablesSorter, arguments: List<Atom>, exit: Label?, doReturn: Boolean) {
+    private fun emitIf(mv: LocalVariablesSorter, arguments: List<Atom>, exit: Label?, doReturn: Boolean) {
         val (cond, thenExpr, elseExpr) = arguments
         val label = Label()
-        generateBooleanExpr(mv, cond, label)
+        emitBooleanExpr(mv, cond, label)
         mv.visitLabel(label)
         mv.visitInsn(Opcodes.ICONST_1)
         val elseLabel = Label()
@@ -2596,11 +2596,11 @@ open class FunctionGenerator(
         val thenPrim = (thenExpr.type as? GroundedType)?.takeIf { it.isGroundedValue() }
         val elsePrim = (elseExpr.type as? GroundedType)?.takeIf { it.isGroundedValue() }
         val homogenize = joinLabel != null && (thenPrim == null) != (elsePrim == null)
-        generateAtom(mv, thenExpr, exit, doReturn)
+        emitAtom(mv, thenExpr, exit, doReturn)
         if (homogenize && thenPrim != null) wrapValueOnStackInGrounded(thenPrim)
         if (joinLabel != null) mv.visitJumpInsn(Opcodes.GOTO, joinLabel)
         mv.visitLabel(elseLabel)
-        generateAtom(mv, elseExpr, exit, doReturn)
+        emitAtom(mv, elseExpr, exit, doReturn)
         if (homogenize && elsePrim != null) wrapValueOnStackInGrounded(elsePrim)
         if (joinLabel != null) mv.visitLabel(joinLabel)
     }
@@ -2640,51 +2640,51 @@ open class FunctionGenerator(
         TODO("castIfNeeded $type -> $requiredType")
     }
 
-    private fun generateDivide(
+    private fun emitDivide(
         mv: LocalVariablesSorter,
         arguments: List<Atom>,
         doReturn: Boolean
     ) {
-        generateAtom(mv, arguments[0], null, false)
+        emitAtom(mv, arguments[0], null, false)
         castIfNeeded(mv, arguments[0].type(), GroundedType.DOUBLE)
-        generateAtom(mv, arguments[1], null, false)
+        emitAtom(mv, arguments[1], null, false)
         castIfNeeded(mv, arguments[1].type(), GroundedType.DOUBLE)
         mv.visitInsn(Opcodes.DDIV)
         if (doReturn) {
             boxPrimitiveForReferenceReturn(GroundedType.DOUBLE)
-            generateReturn(mv)
+            emitReturn(mv)
         }
     }
 
-    private fun generateDiv(
+    private fun emitDiv(
         mv: LocalVariablesSorter,
         arguments: List<Atom>,
         doReturn: Boolean
     ) {
-        generateAtom(mv, arguments[0], null, false)
+        emitAtom(mv, arguments[0], null, false)
         castIfNeeded(mv, arguments[0].type(), GroundedType.INT)
-        generateAtom(mv, arguments[1], null, false)
+        emitAtom(mv, arguments[1], null, false)
         castIfNeeded(mv, arguments[1].type(), GroundedType.INT)
         mv.visitInsn(Opcodes.IDIV)
         if (doReturn) {
             boxPrimitiveForReferenceReturn(GroundedType.INT)
-            generateReturn(mv)
+            emitReturn(mv)
         }
     }
 
-    private fun generateMod(
+    private fun emitMod(
         mv: LocalVariablesSorter,
         arguments: List<Atom>,
         doReturn: Boolean
     ) {
-        generateAtom(mv, arguments[0], null, false)
+        emitAtom(mv, arguments[0], null, false)
         castIfNeeded(mv, arguments[0].type(), GroundedType.INT)
-        generateAtom(mv, arguments[1], null, false)
+        emitAtom(mv, arguments[1], null, false)
         castIfNeeded(mv, arguments[1].type(), GroundedType.INT)
         mv.visitInsn(Opcodes.IREM)
         if (doReturn) {
             boxPrimitiveForReferenceReturn(GroundedType.INT)
-            generateReturn(mv)
+            emitReturn(mv)
         }
     }
 
@@ -2742,7 +2742,7 @@ open class FunctionGenerator(
      * argument statically errors. Errors are absorbing in hyperon: reducing `(f (+ 5 "S"))` reduces
      * the argument first, surfaces its error, and that error becomes the whole application's value.
      * Only the compile-time-decidable grounded cases (a String operand of `+`/`-`/`*`, a
-     * numeric-vs-String `==`/`!=`) are recognised here — the same shapes [generateArithmetics] /
+     * numeric-vs-String `==`/`!=`) are recognised here — the same shapes [emitArithmetics] /
      * the COND_EQ branch turn into errors in a value position. Not recursive (a direct argument
      * only), matching the `(f (+ 5 "S"))` shape.
      */
@@ -2783,8 +2783,8 @@ open class FunctionGenerator(
      * (an `Error` expression or a `Grounded<Bool>`) on the stack, so they merge cleanly. Only called
      * with `doReturn == false`; honours [exit] (jump) or leaves the value on the stack (join).
      */
-    private fun generateComparisonWithTypeCheck(mv: LocalVariablesSorter, atom: Expression, exit: Label?) {
-        generateQuote(mv, atom)
+    private fun emitComparisonWithTypeCheck(mv: LocalVariablesSorter, atom: Expression, exit: Label?) {
+        emitQuote(mv, atom)
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
             RuntimeNames.JETTA_PROGRAM,
@@ -2800,12 +2800,12 @@ open class FunctionGenerator(
         mv.visitJumpInsn(Opcodes.GOTO, join)
         mv.visitLabel(wellTyped)
         mv.visitInsn(Opcodes.POP) // drop the null
-        // Well-typed: the ordinary Bool comparison. generateIf(exit=null) leaves the raw primitive
+        // Well-typed: the ordinary Bool comparison. emitIf(exit=null) leaves the raw primitive
         // boolean on the stack; box it into a Grounded<Bool> so BOTH edges reaching [join] carry an
         // Atom (an `Error` expression or a `Grounded`) — merging a primitive with a reference is a
         // VerifyError (`top` stack slot). The epilogue's boxing is bypassed (this branch `return`s
-        // from generateAtom), so the boxing is done here explicitly.
-        generateIf(mv, listOf(atom, Grounded(true), Grounded(false)), null, false)
+        // from emitAtom), so the boxing is done here explicitly.
+        emitIf(mv, listOf(atom, Grounded(true), Grounded(false)), null, false)
         wrapValueOnStackInGrounded(GroundedType.BOOLEAN)
         mv.visitLabel(join)
         if (exit != null) mv.visitJumpInsn(Opcodes.GOTO, exit)
@@ -2831,7 +2831,7 @@ open class FunctionGenerator(
      * where an `(Error …)` atom and a `Grounded<Bool>` are interchangeable to the consumer — hence
      * boxing the Bool edge so both edges into the join carry an Atom.
      */
-    private fun generateComparisonWithArgErrorCheck(
+    private fun emitComparisonWithArgErrorCheck(
         mv: LocalVariablesSorter,
         atom: Expression,
         operands: List<Expression>,
@@ -2839,7 +2839,7 @@ open class FunctionGenerator(
     ) {
         val join = Label()
         operands.forEach { operand ->
-            generateQuote(mv, operand)
+            emitQuote(mv, operand)
             mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
                 RuntimeNames.JETTA_PROGRAM,
@@ -2854,7 +2854,7 @@ open class FunctionGenerator(
             mv.visitLabel(wellTyped)
             mv.visitInsn(Opcodes.POP) // drop the null and try the next operand
         }
-        generateIf(mv, listOf(atom, Grounded(true), Grounded(false)), null, false)
+        emitIf(mv, listOf(atom, Grounded(true), Grounded(false)), null, false)
         wrapValueOnStackInGrounded(GroundedType.BOOLEAN)
         mv.visitLabel(join)
         if (exit != null) mv.visitJumpInsn(Opcodes.GOTO, exit)
@@ -2872,13 +2872,13 @@ open class FunctionGenerator(
      * than the state they reduce to. Well-typed (or gradually typed) writes fall through to the
      * ordinary call, so nothing else changes.
      */
-    private fun generateStateWriteWithTypeCheck(
+    private fun emitStateWriteWithTypeCheck(
         mv: LocalVariablesSorter,
         atom: Expression,
         name: String,
         arguments: List<Atom>,
     ) {
-        generateQuote(mv, atom)
+        emitQuote(mv, atom)
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
             RuntimeNames.JETTA_PROGRAM,
@@ -2893,12 +2893,12 @@ open class FunctionGenerator(
         mv.visitJumpInsn(Opcodes.GOTO, join) // the Error atom on the stack IS the result
         mv.visitLabel(wellTyped)
         mv.visitInsn(Opcodes.POP) // drop the null
-        generateCall(mv, name, arguments, atom.resolved)
+        emitCall(mv, name, arguments, atom.resolved)
         mv.visitLabel(join)
     }
 
-    private fun generateInertArithmeticWithTypeCheck(mv: LocalVariablesSorter, atom: Expression) {
-        generateQuote(mv, atom)
+    private fun emitInertArithmeticWithTypeCheck(mv: LocalVariablesSorter, atom: Expression) {
+        emitQuote(mv, atom)
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
             RuntimeNames.JETTA_PROGRAM,
@@ -2913,11 +2913,11 @@ open class FunctionGenerator(
         mv.visitJumpInsn(Opcodes.GOTO, join)
         mv.visitLabel(unreduced)
         mv.visitInsn(Opcodes.POP) // drop the null
-        generateQuote(mv, atom)
+        emitQuote(mv, atom)
         mv.visitLabel(join)
     }
 
-    private fun generateArithmetics(
+    private fun emitArithmetics(
         mv: LocalVariablesSorter,
         op: Atom,
         arguments: List<Atom>,
@@ -2951,21 +2951,21 @@ open class FunctionGenerator(
                 else -> TODO("Not implemented $op")
             }
         }
-        generateAtom(mv, arguments[0], null, false)
+        emitAtom(mv, arguments[0], null, false)
         castIfNeeded(mv, arguments[0].type(), type)
-        generateAtom(mv, arguments[1], null, false)
+        emitAtom(mv, arguments[1], null, false)
         castIfNeeded(mv, arguments[1].type(), type)
         operation()
         maxStack += 2
         for (i in 2..<arguments.size) {
-            generateAtom(mv, arguments[i], null, false)
+            emitAtom(mv, arguments[i], null, false)
             castIfNeeded(mv, arguments[i].type(), type)
             operation()
             maxStack++
         }
         if (doReturn) {
             boxPrimitiveForReferenceReturn(type)
-            generateReturn(mv)
+            emitReturn(mv)
         }
     }
 
@@ -2973,7 +2973,7 @@ open class FunctionGenerator(
      * A grounded-arithmetic body in RETURN position leaves a raw primitive on the stack; when
      * the enclosing function/lambda is declared to return a REFERENCE (Atom/Any), that primitive
      * must be boxed into a `Grounded` — otherwise ARETURN sees an int (VerifyError). The
-     * arithmetic paths return early rather than falling through [generateAtom]'s tail, so they
+     * arithmetic paths return early rather than falling through [emitAtom]'s tail, so they
      * never reach [coerceForReturn]; mirror its BOX branch here. First needed by the lift
      * `(\ ($v:Atom) (+ $v 1))` that a barrier argument like `(+ (superpose (1 2 3)) 1)` produces.
      */
@@ -2998,7 +2998,7 @@ open class FunctionGenerator(
     }
 }
 
-private fun generatePop(mv: LocalVariablesSorter) {
+private fun emitPop(mv: LocalVariablesSorter) {
     mv.visitMethodInsn(
         Opcodes.INVOKESTATIC,
         RuntimeNames.MATCHER,

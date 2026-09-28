@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
  * category-2 primitive) wrong — so a program of primitive-valued runs must still verify, which
  * is what the second test is for.
  */
-class TopLevelErrorTest : GeneratorTestBase() {
+class TopLevelErrorTest : EmitterTestBase() {
 
     private fun compileAndRun(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

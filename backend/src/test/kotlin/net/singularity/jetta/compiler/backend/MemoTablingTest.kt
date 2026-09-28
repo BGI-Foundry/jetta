@@ -9,9 +9,9 @@ import kotlin.test.assertTrue
  * Auto-tabling (memoization) on the AOT path. A pure, deterministic, state-independent,
  * recursive function is compiled as a wrapper `f` (memo cache keyed on its boxed args)
  * delegating to `f$impl` on a miss — turning naive exponential recursion into O(distinct
- * args) while staying result-identical. See Generator.computeMemoizable / emitMemoWrapper.
+ * args) while staying result-identical. See Emitter.computeMemoizable / emitMemoWrapper.
  */
-class MemoTablingTest : GeneratorTestBase() {
+class MemoTablingTest : EmitterTestBase() {
     private val fib = """
         (: fib (-> Int Int))
         (= (fib _n) (if (< _n 2) _n (+ (fib (- _n 1)) (fib (- _n 2)))))

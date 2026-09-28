@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * `getMethod(name, Int::class.java)` throws unless the parameter is a primitive
  * `int`, so it doubles as an assertion that inference produced primitive slots.
  */
-class UntypedArithmeticInferenceTest : GeneratorTestBase() {
+class UntypedArithmeticInferenceTest : EmitterTestBase() {
     private fun String.d() = replace('_', '$')
 
     @Test

@@ -32,7 +32,7 @@ Eight Gradle modules; the pipeline is one direction:
 
 - **frontend-api** — IR types and contracts (`Atom`, `Expression`, `Symbol`, `Variable`, `Grounded`, `Lambda`, `FunctionDefinition`, `Run`, `BoundAtom`; arrow types). No implementation. Both `frontend` and `backend` consume this; the runtime references it for atom values.
 - **frontend** — ANTLR parser (`AntlrParserFacadeImpl`, `JettaVisitorImpl`), rewriter chain, resolver/type-inference (`Context`).
-- **backend** — ASM bytecode emission (`Generator`, `FunctionGenerator`, `LambdaGenerator`, `Externals`).
+- **backend** — ASM bytecode emission (`Emitter`, `FunctionEmitter`, `LambdaEmitter`, `Externals`).
 - **runtime** — execution support: `JettaProgram`, `Matcher`, and the `space/` package (`SpaceImpl`, `IndexerImpl`, packed binary serialization).
 - **compiler** — orchestrator + CLI (`Main.kt`, `Compiler.kt`); produces the shadow jar.
 - **server** — Ktor REPL/HTTP service.
@@ -46,7 +46,7 @@ Eight Gradle modules; the pipeline is one direction:
 1. **Pre-resolution `CompositeRewriter`** (in `Compiler.kt`), in order: `FunctionRewriter` → `LetRewriter` → `LambdaRewriter`. `FunctionRewriter` partitions top-level forms into **declarations** (`(= ...)`, types, annotations), **space facts** (plain expressions), **runs** (`!expr`); generates `__main` from the run bucket. See `docs/top_level_semantics_impl.txt` for the precise semantics — load-bearing.
 2. **During `Context.resolve`** (after symbol/type resolution), in order: `ReplaceNodesRewriter`, `MarkMultivaluedFunctionsRewriter`, `LowerAssertExpressionsRewriter`, `QuotePureSymbolicBodiesRewriter`, `CanonicalFormRewriter`.
 
-`Generator.generate()` emits one JVM class per source file. Alongside `.class`, it writes the space as `<Name>.jtsf` (binary atom store), `<Name>.indices/index-NNNN.jtsi` (packed match indices for known patterns, ~15-20× compressed), and `<Name>.manifest.json`. With `--ir`, it also writes `<Name>.jir` (text IR).
+`Emitter.emit()` emits one JVM class per source file. Alongside `.class`, it writes the space as `<Name>.jtsf` (binary atom store), `<Name>.indices/index-NNNN.jtsi` (packed match indices for known patterns, ~15-20× compressed), and `<Name>.manifest.json`. With `--ir`, it also writes `<Name>.jir` (text IR).
 
 ## Runtime semantics — what to know before changing things
 

@@ -9,10 +9,10 @@ import kotlin.test.assertTrue
  * A non-comparison expression as an `if` condition — a predicate call like `(is-var …)` or a
  * nested `(if …)` — is evaluated to a value and tested for truthiness at runtime
  * (`JettaProgram.isTruthy`: hyperon's True/False symbols, or a grounded Boolean). Before this
- * such a condition hit `generateBooleanExpr`'s `TODO("Op=…")`. Also exercises the `is-var`
+ * such a condition hit `emitBooleanExpr`'s `TODO("Op=…")`. Also exercises the `is-var`
  * builtin. Each test invokes `__main`; a failed `!(assertEqual …)` throws.
  */
-class PredicateConditionTest : GeneratorTestBase() {
+class PredicateConditionTest : EmitterTestBase() {
 
     @Test
     fun `is-var predicate drives an if condition`() {

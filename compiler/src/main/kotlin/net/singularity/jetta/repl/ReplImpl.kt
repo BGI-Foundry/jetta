@@ -2,7 +2,7 @@ package net.singularity.jetta.repl
 
 import net.singularity.jetta.compiler.backend.CompilationResult
 import net.singularity.jetta.compiler.backend.DefaultRuntime
-import net.singularity.jetta.compiler.backend.Generator
+import net.singularity.jetta.compiler.backend.Emitter
 import net.singularity.jetta.compiler.backend.JettaRuntime
 import net.singularity.jetta.compiler.frontend.*
 import net.singularity.jetta.compiler.frontend.resolve.Context
@@ -99,8 +99,8 @@ class ReplImpl(runtime: JettaRuntime = DefaultRuntime(), logLevel: LogLevel = Lo
         }
         result.let {
             if (messageCollector.list().isNotEmpty()) return listOf()
-            val generator = Generator()
-            return generator.generate(it)
+            val emitter = Emitter()
+            return emitter.emit(it)
         }
     }
 

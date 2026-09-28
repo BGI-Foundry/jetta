@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
  * `=alpha`, `get-type-space`. Expectations read off hyperon 0.2.10. (`id` was one of them until the
  * library's own `(= (id $x) $x)` replaced the builtin — see `AutomaticStdlibImportTest`.)
  */
-class StdlibPrimitivesTest : GeneratorTestBase() {
+class StdlibPrimitivesTest : EmitterTestBase() {
 
     private fun run(name: String, code: String, allowWarnings: Boolean = false) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

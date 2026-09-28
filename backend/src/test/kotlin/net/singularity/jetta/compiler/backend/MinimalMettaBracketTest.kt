@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
  * The last case is the bracket over a bag, which needs the marking `MultivaluedInLetTest` covers
  * and the capture fix `NestedLetCaptureTest` covers — the three landed together.
  */
-class MinimalMettaBracketTest : GeneratorTestBase() {
+class MinimalMettaBracketTest : EmitterTestBase() {
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }
             .let { (result, messageCollector) ->

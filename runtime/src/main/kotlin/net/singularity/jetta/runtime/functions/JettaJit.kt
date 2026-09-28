@@ -2,7 +2,7 @@ package net.singularity.jetta.runtime.functions
 
 import net.singularity.jetta.compiler.backend.CompilationResult
 import net.singularity.jetta.compiler.backend.DefaultRuntime
-import net.singularity.jetta.compiler.backend.Generator
+import net.singularity.jetta.compiler.backend.Emitter
 import net.singularity.jetta.compiler.backend.registerExternals
 import net.singularity.jetta.compiler.frontend.MessageCollector
 import net.singularity.jetta.compiler.frontend.ParsedSource
@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * JIT-eval primitive — "the compiler is part of the runtime".
  *
  * [eval] takes a MeTTa expression *as data* and reduces it by COMPILING it to JVM
- * bytecode at call time through the real [Generator] pipeline (the same one the AOT
+ * bytecode at call time through the real [Emitter] pipeline (the same one the AOT
  * compiler uses), loading the bytecode, and invoking it — no separate interpreter for
  * dynamic forms. This completes the partial-eval bet: one code path for build-time and
  * call-time, so the AOT/interpreter divergence class of bugs cannot exist. It is also
@@ -206,8 +206,8 @@ object JettaJit {
         // eval'd code's `&self`/match/dispatch sites, so they route to the running
         // program's live space (registered by JettaProgram.init) rather than an empty
         // space named after the throwaway synthetic class.
-        val results = Generator(generateMain = false, spaceNameOverride = JettaProgram.currentSpaceName())
-            .generate(resolved)
+        val results = Emitter(emitMain = false, spaceNameOverride = JettaProgram.currentSpaceName())
+            .emit(resolved)
         return CompiledEval(load(results, className, env), entry)
     }
 

@@ -8,11 +8,11 @@ import kotlin.test.assertTrue
 /**
  * Passing a grounded VALUE (Int/Double/String) to an `Atom`-typed parameter. The verifier
  * rejects a bare box (`Integer`) where an `Atom` is expected, so the call site must wrap
- * the value in a `Grounded` (which IS an `Atom`) — see `FunctionGenerator.generateCall` /
- * `generateGroundedValueArg`. This is the coercion that lets an Int literal reach the
+ * the value in a `Grounded` (which IS an `Atom`) — see `FunctionEmitter.emitCall` /
+ * `emitGroundedValueArg`. This is the coercion that lets an Int literal reach the
  * `Atom` parameter of a higher-order function such as `(apply inc 5)`.
  */
-class AtomParamCoercionTest : GeneratorTestBase() {
+class AtomParamCoercionTest : EmitterTestBase() {
     private fun String.d() = replace('_', '$')
 
     @Test

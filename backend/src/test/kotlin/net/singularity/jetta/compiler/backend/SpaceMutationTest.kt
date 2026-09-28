@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
  * (IndexerImpl.indexOne), so the packed index stays live under runtime mutation instead
  * of going stale (which a bare `store.add` would have caused).
  */
-class SpaceMutationTest : GeneratorTestBase() {
+class SpaceMutationTest : EmitterTestBase() {
     private fun program() = """
         (Parent Tom Bob)
 

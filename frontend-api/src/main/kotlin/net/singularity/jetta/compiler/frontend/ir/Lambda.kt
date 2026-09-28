@@ -8,7 +8,7 @@ class Lambda(
 ) : FunctionLike {
     /**
      * Name of the private static method on the enclosing class that holds
-     * this lambda's body. Set by [net.singularity.jetta.compiler.backend.Generator]
+     * this lambda's body. Set by [net.singularity.jetta.compiler.backend.Emitter]
      * during lambda discovery and consumed at the indy creation site.
      */
     var resolvedMethodName: String? = null

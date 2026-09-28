@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
  * `|->` as equivalent to `\` for a direct application. (Corpus programs using `|->` — foldall
  * etc. — need additional higher-order builtins to pass; this only covers the lambda syntax.)
  */
-class PipeArrowLambdaTest : GeneratorTestBase() {
+class PipeArrowLambdaTest : EmitterTestBase() {
 
     @Test
     fun `pipe-arrow lambda applies like a backslash lambda`() {

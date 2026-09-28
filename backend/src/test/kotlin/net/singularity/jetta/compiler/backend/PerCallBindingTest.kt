@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class PerCallBindingTest : GeneratorTestBase() {
+class PerCallBindingTest : EmitterTestBase() {
     /**
      * Simplest per-call binding test:
      * A function receives a Variable object as an argument.

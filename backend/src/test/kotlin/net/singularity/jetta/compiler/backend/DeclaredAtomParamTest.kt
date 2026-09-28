@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * reducing a function's RESULT, so passing a computable term unreduced merely defers the work there,
  * while JeTTa returns its result as it stands — the effect would simply never happen.
  */
-class DeclaredAtomParamTest : GeneratorTestBase() {
+class DeclaredAtomParamTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

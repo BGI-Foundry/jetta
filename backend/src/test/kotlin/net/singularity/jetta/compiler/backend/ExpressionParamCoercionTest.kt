@@ -14,9 +14,9 @@ import kotlin.test.assertTrue
  * The shape comes from the reference `stdlib.metta`: `switch-internal`, declared
  * `(-> Atom Expression Atom)`, calls `switch-minimal` with the `$tail` it destructured out of
  * `(($pattern $template) $tail)` — an `Atom` local. See
- * `FunctionGenerator.narrowArgumentToExpression`.
+ * `FunctionEmitter.narrowArgumentToExpression`.
  */
-class ExpressionParamCoercionTest : GeneratorTestBase() {
+class ExpressionParamCoercionTest : EmitterTestBase() {
     private fun String.d() = replace('_', '$')
 
     /** A destructured pattern binding (an `Atom` local) reaching an `Expression` parameter. */

@@ -23,8 +23,8 @@ import org.objectweb.asm.commons.LocalVariablesSorter
  *   REPL / JIT-eval paths, where runtime rule redefinition and space mutation would stale the
  *   cache (needs SwitchPoint epoch invalidation, not yet implemented).
  */
-class Generator(
-    val generateMain: Boolean = false,
+class Emitter(
+    val emitMain: Boolean = false,
     private val spaceNameOverride: String? = null,
     private val autoTable: Boolean = false,
     /**
@@ -37,7 +37,7 @@ class Generator(
     private val spaceContentHash: String? = null,
     /**
      * Names of functions carrying an explicit `(: f (-> …))` type declaration in this module's
-     * space — the D2.3 eval-time-type-check opt-in set threaded to each [FunctionGenerator].
+     * space — the D2.3 eval-time-type-check opt-in set threaded to each [FunctionEmitter].
      */
     private val declaredTypeNames: Set<String> = emptySet(),
     /**
@@ -50,7 +50,7 @@ class Generator(
 ) {
     private var lambdaCount = 1
 
-    fun generate(source: ParsedSource): List<CompilationResult> {
+    fun emit(source: ParsedSource): List<CompilationResult> {
         lambdaCount = 1
         val cw = ClassWriter(COMPUTE_MAXS or COMPUTE_FRAMES)
         val className = source.getJvmClassName()
@@ -71,7 +71,7 @@ class Generator(
         cw.visitSource(source.filename, null)
 
         // Pass 1: discover lambdas and assign each a method name on the enclosing
-        // class. Names must be set before any FunctionGenerator runs so that nested
+        // class. Names must be set before any FunctionEmitter runs so that nested
         // lambda creation sites (in another lambda's body or in user code) can
         // resolve `lambda.resolvedMethodName`.
         val lambdas = findLambdas(source).toList()
@@ -138,10 +138,10 @@ class Generator(
                             )
                         }
                     }
-                    FunctionGenerator(
+                    FunctionEmitter(
                         mv, node, true, null, moduleSpaceName, className, declaredTypeNames, declaredArrowNames,
-                    ).generate()
-                    if (generateMain && node.name == FunctionRewriter.MAIN) {
+                    ).emit()
+                    if (emitMain && node.name == FunctionRewriter.MAIN) {
                         val mainDesc = node.getJvmDescriptor()
                         val mv = cw.visitMethod(
                             Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC,
@@ -432,8 +432,8 @@ class Generator(
         /**
          * The set of symbol names carrying a `(: name …)` type declaration among [atoms] (a
          * module's space facts). This is the D2.3 eval-time-type-check opt-in set passed as
-         * [declaredTypeNames]; computed by every caller that drives the Generator (the CLI
-         * `Compiler`, `GeneratorTestBase`) so only declared functions get the type-check prologue.
+         * [declaredTypeNames]; computed by every caller that drives the Emitter (the CLI
+         * `Compiler`, `EmitterTestBase`) so only declared functions get the type-check prologue.
          */
         fun declaredTypeNamesOf(atoms: List<Expression>): Set<String> =
             atoms.mapNotNull { fact ->

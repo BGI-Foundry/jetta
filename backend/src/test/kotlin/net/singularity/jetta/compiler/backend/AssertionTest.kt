@@ -6,7 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class AssertionTest : GeneratorTestBase() {
+class AssertionTest : EmitterTestBase() {
     @Test
     fun `assertions compile and main class loads`() {
         compile(

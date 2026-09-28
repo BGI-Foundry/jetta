@@ -57,7 +57,7 @@ object JettaLambdaMetafactory {
             }
         }
 
-        val bytes = generateImplClass(caller.lookupClass(), invokedType, implType, implInfo)
+        val bytes = emitImplClass(caller.lookupClass(), invokedType, implType, implInfo)
         // NESTMATE: the hidden class joins the caller's nest so the SAM bridge can
         // INVOKESTATIC the private lambda body method.
         val hiddenClass = caller
@@ -71,7 +71,7 @@ object JettaLambdaMetafactory {
         return ConstantCallSite(ctorHandle)
     }
 
-    private fun generateImplClass(
+    private fun emitImplClass(
         callerClass: Class<*>,
         invokedType: MethodType,
         implType: MethodType,
@@ -108,14 +108,14 @@ object JettaLambdaMetafactory {
             ).visitEnd()
         }
 
-        generateCtor(cw, className, captureTypes)
-        generateApply(cw, className, captureCount, captureTypes, samArgTypes, returnType, implInfo)
+        emitCtor(cw, className, captureTypes)
+        emitApply(cw, className, captureCount, captureTypes, samArgTypes, returnType, implInfo)
 
         cw.visitEnd()
         return cw.toByteArray()
     }
 
-    private fun generateCtor(cw: ClassWriter, className: String, captureTypes: Array<Class<*>>) {
+    private fun emitCtor(cw: ClassWriter, className: String, captureTypes: Array<Class<*>>) {
         val ctorDesc = MethodType.methodType(Void.TYPE, captureTypes).toMethodDescriptorString()
         val mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", ctorDesc, null, null)
         mv.visitCode()
@@ -133,7 +133,7 @@ object JettaLambdaMetafactory {
         mv.visitEnd()
     }
 
-    private fun generateApply(
+    private fun emitApply(
         cw: ClassWriter,
         className: String,
         captureCount: Int,

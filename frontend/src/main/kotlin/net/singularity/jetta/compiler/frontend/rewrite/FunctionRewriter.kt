@@ -605,7 +605,7 @@ class FunctionRewriter(
                 // `match` / multivalued-callee), which MarkMultivaluedFunctionsRewriter
                 // detects post-resolve and propagates. Only seed the annotation for the
                 // genuinely non-deterministic (overlapping) case; an exclusive Match then
-                // compiles to fast scalar dispatch (see FunctionGenerator.generateScalarMatch).
+                // compiles to fast scalar dispatch (see FunctionEmitter.emitScalarMatch).
                 //
                 // Beyond overlap, an Atom-returning function must ALSO stay multivalued when
                 // it is called RELATIONALLY — some call site passes a FREE (unbound) variable
@@ -1132,7 +1132,7 @@ class FunctionRewriter(
         // installs every pattern-variable binding (its BoundAtom snapshot flows into the
         // Matcher via flat-map?'s unwrap), and the lambda body — the template — reduces with
         // its free variables resolved from those bindings. Reducible sub-calls run (see
-        // FunctionGenerator's evalCalls path); genuine data stays inert. The lambda parameter
+        // FunctionEmitter's evalCalls path); genuine data stays inert. The lambda parameter
         // is a throwaway: the pattern vars flow through the binding stack, not the argument.
         if (templateHasReducibleCall(template)) {
             val throwaway = Variable("__matchTmpl")
@@ -1370,7 +1370,7 @@ class FunctionRewriter(
      *
      * The whole difficulty is the then-branch's PARAMETER LIST: the variables the unification
      * binds. Codegen already draws the line for the atoms themselves — inside an inert argument
-     * `generateQuote` loads an in-scope variable's VALUE and emits a genuinely free one as
+     * `emitQuote` loads an in-scope variable's VALUE and emits a genuinely free one as
      * `Variable` data — so a pattern built from bound values (hyperon's `if-decons-expr`, whose
      * `$head`/`$tail` are meta-type `Variable` PARAMETERS) needs nothing special. What codegen
      * cannot decide is which names the branch body must receive positionally: exactly the ones
@@ -1772,7 +1772,7 @@ class FunctionRewriter(
                 func is Special && func.value == Predefined.ARROW -> mkArrow(it)
                 // 2-arg `(if cond then)` — hyperon sugar for "then when cond, else Empty".
                 // Pad with an empty-tuple else so every downstream `if` site (resolver,
-                // CanonicalFormRewriter.rewriteIf, generateIf) can assume the 3-arg shape
+                // CanonicalFormRewriter.rewriteIf, emitIf) can assume the 3-arg shape
                 // and needn't special-case arity (they destructure `atoms[3]` directly).
                 func is Special && func.value == Predefined.IF && it.atoms.size == 3 ->
                     it.copy(atoms = it.atoms + Expression(emptyList()))

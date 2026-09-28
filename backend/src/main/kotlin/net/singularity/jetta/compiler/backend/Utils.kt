@@ -24,7 +24,7 @@ private fun Atom?.isBroadRef(): Boolean = this == GroundedType.ATOM || this == G
  * Load a primitive parameter slot and leave it on the stack as an `Atom`: box it, then wrap the
  * box in a `Grounded`. `NEW`/`DUP` come first so the boxed value lands in argument position with
  * no temporary local. The trailing `null, 2, null` are the synthetic default-argument constructor's
- * position, mask and marker — the same shape `FunctionGenerator.wrapValueOnStackInGrounded` emits.
+ * position, mask and marker — the same shape `FunctionEmitter.wrapValueOnStackInGrounded` emits.
  */
 private fun loadPrimitiveSlotAsGrounded(mv: MethodVisitor, type: GroundedType, slot: Int) {
     val (loadOpcode, boxOwner, boxDescriptor) = when (type) {
@@ -88,14 +88,14 @@ fun List<Variable>.getParameterIndex(variable: Variable): Int {
     return -1
 }
 
-fun generateLoadVar(
+fun emitLoadVar(
     mv: MethodVisitor,
     variable: Variable,
     params: List<Variable>,
     isStatic: Boolean,
     className: String?
 ) {
-    fun generateField() {
+    fun emitField() {
         mv.visitVarInsn(Opcodes.ALOAD, 0)
         mv.visitFieldInsn(
             Opcodes.GETFIELD,
@@ -112,7 +112,7 @@ fun generateLoadVar(
     // this is a match-time variable (e.g., nested pattern variable).
     // Generate a runtime Variable object so it can be resolved by the matcher.
     if (index < 0 && className == null) {
-        generateNewVariable(mv, variable.name)
+        emitNewVariable(mv, variable.name)
         return
     }
 
@@ -162,21 +162,21 @@ fun generateLoadVar(
         GroundedType.INT,
         GroundedType.BOOLEAN -> {
             if (index < 0)
-                generateField()
+                emitField()
             else
                 mv.visitVarInsn(Opcodes.ILOAD, index + offset)
         }
 
         GroundedType.LONG -> {
             if (index < 0)
-                generateField()
+                emitField()
             else
                 mv.visitVarInsn(Opcodes.LLOAD, index + offset)
         }
 
         GroundedType.DOUBLE -> {
             if (index < 0)
-                generateField()
+                emitField()
             else
                 mv.visitVarInsn(Opcodes.DLOAD, index + offset)
         }
@@ -191,7 +191,7 @@ fun generateLoadVar(
         is ArrowType,
         is SeqType -> {
             if (index < 0)
-                generateField()
+                emitField()
             else
                 mv.visitVarInsn(Opcodes.ALOAD, index + offset)
         }
@@ -368,7 +368,7 @@ fun Lambda.capturedVariables(): List<Variable> {
             // to pass `params` alone, which made `(\ ($b) $b)` — precisely what the innermost
             // `let` of a nested `let` collapses to — report `$b` as captured by the lambda around
             // it. The enclosing method then had a phantom leading capture parameter, and at the
-            // creation site `generateLoadVar` could not find `$b` among its own parameters and
+            // creation site `emitLoadVar` could not find `$b` among its own parameters and
             // pushed the IR `Variable` object instead: "Type 'Variable' is not assignable to
             // integer" at the `invokedynamic`, at class load. Nested `let`/`chain` — how the whole
             // reference `stdlib.metta` is written — could not compile because of it.
@@ -387,7 +387,7 @@ fun Lambda.capturedVariables(): List<Variable> {
     return result
 }
 
-fun generateLoadInt(mv: LocalVariablesSorter, value: Int) {
+fun emitLoadInt(mv: LocalVariablesSorter, value: Int) {
     when (value) {
         0 -> mv.visitInsn(Opcodes.ICONST_0)
         1 -> mv.visitInsn(Opcodes.ICONST_1)
@@ -407,7 +407,7 @@ fun generateLoadInt(mv: LocalVariablesSorter, value: Int) {
 /**
  * Emits bytecode to create a new runtime [Variable].
  */
-fun generateNewVariable(mv: MethodVisitor, name: String) {
+fun emitNewVariable(mv: MethodVisitor, name: String) {
     mv.visitTypeInsn(Opcodes.NEW, "net/singularity/jetta/compiler/frontend/ir/Variable")
     mv.visitInsn(Opcodes.DUP)
     mv.visitLdcInsn(name)

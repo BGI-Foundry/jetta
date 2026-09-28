@@ -324,7 +324,7 @@ object JettaCallSite {
      * [atom] is not a runtime-constructed special form (the caller then keeps it as its own
      * singleton — every non-special term stays byte-identical). This is the Tier-2 core of
      * the reflective-`match` plan: a `match`/`if`/`==`/`empty` that only exists because a
-     * rule body built it at runtime has no compiled `Match`/`generateIf` node, so it is
+     * rule body built it at runtime has no compiled `Match`/`emitIf` node, so it is
      * interpreted here against the live space.
      *
      * Fires ONLY for these heads at their exact arity — a `(match …)`/`(if …)` used as DATA
@@ -649,7 +649,7 @@ object JettaCallSite {
 
     /**
      * Build the inert (non-reduced) form `(name args…)` for the **non-reduction
-     * fallback** emitted by `FunctionGenerator.generateMatch`: when a compiled
+     * fallback** emitted by `FunctionEmitter.emitMatch`: when a compiled
      * equality-dispatch function is called and *no clause head matched* (every
      * guarded branch's guard failed), MeTTa leaves the expression unreduced as
      * its own normal form rather than yielding an empty result. The head is a
@@ -670,7 +670,7 @@ object JettaCallSite {
     /**
      * Tier-0 dynamic fallback for COMPILED equality dispatch (the partial-eval
      * residual the AOT `==`-path can't handle). Used by the non-reduction fallback
-     * in `FunctionGenerator.generateMatch`: when every compiled clause guard fails,
+     * in `FunctionEmitter.emitMatch`: when every compiled clause guard fails,
      * before declaring `(name args…)` non-reducible we try the canonical MeTTa rule
      * lookup `(= (name args…) $r)` by *unification* against the space. This binds
      * free-variable arguments the boolean `==`-dispatch cannot bind backward (e.g.

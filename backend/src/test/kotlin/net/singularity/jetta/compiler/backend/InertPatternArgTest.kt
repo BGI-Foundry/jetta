@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
  * A pattern argument must reach the matcher as DATA — `JvmMethod.inertAtomParams`, the same
  * mechanism `get-type` uses.
  *
- * `letMatch` did not declare it, so its pattern took the ordinary `generateAtom` path, where an
+ * `letMatch` did not declare it, so its pattern took the ordinary `emitAtom` path, where an
  * expression whose HEAD is a variable is compiled as a var-head DISPATCH call (`JettaCallSite`)
  * rather than an inert `Expression`. The "pattern" was then dispatched at runtime and the match ran
  * against its result, so every variable-headed pattern silently produced an EMPTY result bag — no
@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
  * `letMatch` is a registered system function, so the pattern-`let` runtime can be exercised
  * directly here; `LetRewriter` only emits it for single-variable patterns.
  */
-class InertPatternArgTest : GeneratorTestBase() {
+class InertPatternArgTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

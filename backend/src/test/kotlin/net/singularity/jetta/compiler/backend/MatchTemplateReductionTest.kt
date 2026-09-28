@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
  * This is the `hide (match … side-effects)` idiom (PeTTa's matchnested2). Each test
  * invokes `__main`; a failed `!(assertEqual …)` throws.
  */
-class MatchTemplateReductionTest : GeneratorTestBase() {
+class MatchTemplateReductionTest : EmitterTestBase() {
 
     @Test
     fun `a match template that is a tuple of add-atoms runs every call with bound vars`() {

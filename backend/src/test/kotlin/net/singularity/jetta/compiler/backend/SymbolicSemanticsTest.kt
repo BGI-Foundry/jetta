@@ -61,7 +61,7 @@ import kotlin.test.assertTrue
  *   !(assertEqualToResult '(Frog Sam) ['(Frog Sam)])
  *   !(assertEqualToResult (frog Fritz) [])
  */
-class SymbolicSemanticsTest : GeneratorTestBase() {
+class SymbolicSemanticsTest : EmitterTestBase() {
 
     @Test
     fun `non-head symbols are treated as symbolic atom arguments`() {

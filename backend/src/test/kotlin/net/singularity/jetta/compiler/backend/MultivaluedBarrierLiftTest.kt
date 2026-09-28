@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
  *    argument, not around the assertion);
  *  - a one-element tuple over a bag-valued application is code, not data.
  */
-class MultivaluedBarrierLiftTest : GeneratorTestBase() {
+class MultivaluedBarrierLiftTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }
@@ -65,7 +65,7 @@ class MultivaluedBarrierLiftTest : GeneratorTestBase() {
 
     /**
      * The lifted lambda's body is arithmetic — `(\ ($v:Atom) (+ $v 1))` — so it leaves a raw
-     * primitive where the emitted method returns `Atom`. `generateMod` and friends emit their
+     * primitive where the emitted method returns `Atom`. `emitMod` and friends emit their
      * own return and never reach `coerceForReturn`; without the box this VerifyErrors before
      * `main` is even entered. `%` and `/` exercise the two other early-return paths.
      */
@@ -83,12 +83,12 @@ class MultivaluedBarrierLiftTest : GeneratorTestBase() {
     )
 
     /**
-     * c1 :162 in miniature: a `let` over a multivalued generator, filtering with `(superpose ())`
+     * c1 :162 in miniature: a `let` over a multivalued emitter, filtering with `(superpose ())`
      * as the empty branch. The `let` desugars to an applied lambda, whose head is neither a
      * Symbol nor a defined function — so its argument's lift had nowhere to land but the barrier.
      */
     @Test
-    fun `a let over a multivalued generator filters inside the barrier`() = run(
+    fun `a let over a multivalued emitter filters inside the barrier`() = run(
         "BarrierLetFilter",
         $$"""
             (= (bit) 0)

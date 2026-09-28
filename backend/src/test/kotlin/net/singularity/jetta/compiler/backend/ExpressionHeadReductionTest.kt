@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  *
  * A green `invoke` IS the assertion. `~` stands for `$` (see `MinimalFoldTest`).
  */
-class ExpressionHeadReductionTest : GeneratorTestBase() {
+class ExpressionHeadReductionTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

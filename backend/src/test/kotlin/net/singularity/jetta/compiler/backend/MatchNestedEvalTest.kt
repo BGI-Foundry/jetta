@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
  * The compiler should compile the template as a lambda that receives
  * bindings and produces evaluated results.
  */
-class MatchNestedEvalTest : GeneratorTestBase() {
+class MatchNestedEvalTest : EmitterTestBase() {
     /**
      * Simplest case: match template calls a known function with a bound variable.
      *

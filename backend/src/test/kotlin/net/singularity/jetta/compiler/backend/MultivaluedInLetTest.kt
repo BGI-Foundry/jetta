@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * The reference `stdlib.metta`'s `filter-atom` is the real case: declared `(-> … Expression)`, body
  * a chain of `let`s over `eval`, and it could not be loaded at all.
  */
-class MultivaluedInLetTest : GeneratorTestBase() {
+class MultivaluedInLetTest : EmitterTestBase() {
 
     private fun returnTypeOf(name: String, function: String, code: String): Class<*> =
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }
@@ -74,7 +74,7 @@ class MultivaluedInLetTest : GeneratorTestBase() {
      * One `let` deeper, and run rather than inspected: the outer `let` becomes a lambda whose
      * parameter slot is `Int` (bound to `(+ $n 1)`) while the `$a`s inside the `superpose` tuple
      * resolved to `Atom`. Reading an int slot with `ALOAD` is not a wrong value but an unverifiable
-     * method, so this could not load until `generateLoadVar` learned to box-and-wrap a primitive
+     * method, so this could not load until `emitLoadVar` learned to box-and-wrap a primitive
      * slot for a broad-reference use site.
      */
     @Test

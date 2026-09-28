@@ -25,7 +25,7 @@ import kotlin.test.assertTrue
  * `MarkMultivaluedFunctionsRewriter` reads valuedness by name too, and is deliberately NOT
  * narrowed — the comment there records what breaks when it is.
  */
-class ArityMismatchValuednessTest : GeneratorTestBase() {
+class ArityMismatchValuednessTest : EmitterTestBase() {
 
     private fun compiled(name: String, code: String) =
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

@@ -2,7 +2,7 @@ package net.singularity.jetta.compiler
 
 import net.singularity.jetta.compiler.backend.CompilationResult
 import net.singularity.jetta.compiler.backend.DefaultRuntime
-import net.singularity.jetta.compiler.backend.Generator
+import net.singularity.jetta.compiler.backend.Emitter
 import net.singularity.jetta.compiler.backend.JettaRuntime
 import net.singularity.jetta.compiler.frontend.DefaultMessageRenderer
 import net.singularity.jetta.compiler.frontend.Message
@@ -212,7 +212,7 @@ class Compiler(
         // artifacts loaded at runtime are the ones this program was compiled against.
         val fingerprints = mutableMapOf<String, SpaceDigest.Fingerprint>()
         // D2.3: per-program set of `(: f …)`-declared symbol names, read from the module's space
-        // facts. Threaded to Generator so only declared functions get the eval-time type-check
+        // facts. Threaded to Emitter so only declared functions get the eval-time type-check
         // prologue (untyped hot code stays uninstrumented). A `:` fact head is `Special`/`Symbol` ":".
         val declaredTypeNamesByProgram = mutableMapOf<String, Set<String>>()
         val declaredArrowNamesByProgram = mutableMapOf<String, Set<String>>()
@@ -222,8 +222,8 @@ class Compiler(
             val space = (spaces[preRewriteSource] as? SpaceImpl) ?: SpaceImpl()
             val fingerprint = SpaceDigest.of(space.getAtoms())
             fingerprints[programName] = fingerprint
-            declaredTypeNamesByProgram[programName] = Generator.declaredTypeNamesOf(space.getAtoms())
-            declaredArrowNamesByProgram[programName] = Generator.declaredArrowNamesOf(space.getAtoms())
+            declaredTypeNamesByProgram[programName] = Emitter.declaredTypeNamesOf(space.getAtoms())
+            declaredArrowNamesByProgram[programName] = Emitter.declaredArrowNamesOf(space.getAtoms())
             val ext = withPrecompiledModules(
                 storageStrategy.manifestExtensionFor(preRewriteSource, cache, importsBySource),
                 preRewriteSource,
@@ -254,15 +254,15 @@ class Compiler(
             // pure/deterministic recursive functions is sound without cache invalidation.
             val programName = it.getJvmClassName().substringAfterLast('/')
             val fingerprint = fingerprints[programName]
-            val generator = Generator(
-                generateMain = true,
+            val emitter = Emitter(
+                emitMain = true,
                 autoTable = true,
                 spaceAtomCount = fingerprint?.atomCount,
                 spaceContentHash = fingerprint?.contentHash,
                 declaredTypeNames = declaredTypeNamesByProgram[programName] ?: emptySet(),
                 declaredArrowNames = declaredArrowNamesByProgram[programName] ?: emptySet(),
             )
-            val compiled = generator.generate(it)
+            val compiled = emitter.emit(it)
             compiled.forEach(::writeResult)
             writeLinkerTable(programName, linkerTableText)
         }

@@ -448,7 +448,7 @@ class CanonicalFormRewriter(
                 // Element type is provisional here (inner is often a destructured Atom); the
                 // authoritative element type is pinned when the enclosing `if` is re-resolved
                 // (resolveExpression's IF case homogenizes the two arms' element types), so
-                // generateSeq coerces this scalar to match the other arm's List elements.
+                // emitSeq coerces this scalar to match the other arm's List elements.
                 // The element type may be genuinely unknown when the scalar arm is an untyped
                 // constructor symbol (e.g. `nil` opposite a `(:: (bin) …)` arm) that never
                 // homogenized against the non-det arm — fall back to the generic ATOM element
@@ -498,7 +498,7 @@ class CanonicalFormRewriter(
         // never lands in multivaluedCallsInverse[if.id]). The compiled result must uphold
         // the invariant "a multivalued `-> T` function is physically `List<T>`": both arms
         // must yield a List. Seq-wrap the scalar arm so the `if`'s type becomes SeqType and
-        // generateMatchBranch takes the addAll (flatten) path — instead of coercing a List
+        // emitMatchBranch takes the addAll (flatten) path — instead of coercing a List
         // as if it were a single Grounded value (ClassCastException at runtime).
         if (expression.isNonDeterministic()) {
             val thenArm = rewriteAndMkSeqIfNeeded(expression, 2)
