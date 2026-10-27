@@ -303,10 +303,7 @@ class FunctionRewriter(
         val seenVars = mutableMapOf<String, Variable>()
         params.zip(pattern.atoms.drop(1)).forEach { (variable, atom) ->
             when (atom) {
-                is Grounded<*>, is Symbol -> {
-                    cond.add(Expression(Special(Predefined.COND_EQ), variable, atom, position = pattern.position))
-                }
-                is Expression -> {
+                is Grounded<*>, is Symbol, is Expression -> {
                     cond.add(Expression(Special(Predefined.COND_EQ), variable, atom, position = pattern.position))
                 }
                 is Variable -> {

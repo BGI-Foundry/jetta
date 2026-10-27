@@ -31,7 +31,6 @@ import net.singularity.jetta.compiler.parser.antlr.AntlrParserFacadeImpl
 import net.singularity.jetta.compiler.backend.registerExternals
 import net.singularity.jetta.compiler.frontend.ParsedSource
 import net.singularity.jetta.compiler.frontend.ir.formatter.TextIrFormatter
-import net.singularity.jetta.compiler.frontend.resolve.getJvmClassName
 import net.singularity.jetta.compiler.logger.LogConfig
 import net.singularity.jetta.compiler.storage.DeepCopyStrategy
 import net.singularity.jetta.compiler.storage.SpaceDigest

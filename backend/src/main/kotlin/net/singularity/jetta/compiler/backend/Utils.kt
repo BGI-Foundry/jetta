@@ -104,10 +104,10 @@ fun emitLoadVar(
     // The slot holds the param's DECLARED type; the usage type (`variable.type`) can differ,
     // e.g. an Atom-typed param passed where a callee expects an Int. A broad-reference slot
     // used as a primitive is loaded with ALOAD, then unwrapped and unboxed.
-    val slotType = if (index >= 0) params.firstOrNull { it.name == variable.name }?.type else null
+    val slotType = params.firstOrNull { it.name == variable.name }?.type
     val usage = variable.type
     val slotIsBroadRef = slotType == GroundedType.ATOM || slotType == GroundedType.ANY
-    if (index >= 0 && slotIsBroadRef &&
+    if (slotIsBroadRef &&
         (usage == GroundedType.INT || usage == GroundedType.LONG ||
             usage == GroundedType.DOUBLE || usage == GroundedType.BOOLEAN)
     ) {
@@ -117,7 +117,7 @@ fun emitLoadVar(
     }
     // A broad `Atom`/`Any` slot used as the narrower `Expression` (e.g. a `cdr-atom` result
     // passed to an `Expression` parameter): downcast.
-    if (index >= 0 && slotIsBroadRef && usage == GroundedType.EXPRESSION) {
+    if (slotIsBroadRef && usage == GroundedType.EXPRESSION) {
         mv.visitVarInsn(Opcodes.ALOAD, index)
         mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
         return
@@ -125,7 +125,7 @@ fun emitLoadVar(
     // A primitive slot used as a broad `Atom`/`Any` reference, e.g. the Int `$a` inside the data
     // of `(let $a (+ $n 1) (superpose ($a $a)))`: box and wrap in `Grounded`. A `String` slot is
     // excluded: it is already a reference, and string paths reach Atom positions on their own.
-    if (index >= 0 && usage.isBroadRef() && slotType is GroundedType && slotType.isPrimitiveSlot()) {
+    if (usage.isBroadRef() && slotType is GroundedType && slotType.isPrimitiveSlot()) {
         loadPrimitiveSlotAsGrounded(mv, slotType, index)
         return
     }

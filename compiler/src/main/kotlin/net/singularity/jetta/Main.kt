@@ -86,15 +86,7 @@ class Compile : CliktCommand("jettac") {
                 } catch (e: InvalidInputException) {
                     printError(e.message!!)
                 }
-                if (readyToEvaluate) {
-//                    if (input == code.toString()) {
-//                        eval(code.toString())
-//                        code.clear()
-//                    } else {
-                        println("Press ENTER to evaluate")
-//                        continue
-//                    }
-                }
+                if (readyToEvaluate) println("Press ENTER to evaluate")
             } else {
                 if (code.isEmpty()) continue
                 eval(code.toString())
