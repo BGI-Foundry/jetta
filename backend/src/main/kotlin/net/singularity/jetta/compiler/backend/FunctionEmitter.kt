@@ -1004,14 +1004,23 @@ class FunctionEmitter(
         emitScalarNoMatchFallback(mv)
     }
 
-    private fun emitScalarMatchBranch(mv: LocalVariablesSorter, branch: MatchBranch) {
+    private fun emitScalarMatchBranch(mv: LocalVariablesSorter, branch: MatchBranch) =
+        emitBranch(mv, branch) {
+            val prev = scalarReturnCoercion
+            scalarReturnCoercion = true
+            emitAtom(mv, branch.body, null, doReturn = true)
+            scalarReturnCoercion = prev
+        }
+
+    /**
+     * One clause of a Match, shared by the scalar and multivalued paths: its guards, then
+     * [emitBody] with the clause's destructured bindings in scope. A failed guard skips the body.
+     */
+    private fun emitBranch(mv: LocalVariablesSorter, branch: MatchBranch, emitBody: () -> Unit) {
         val elseLabel = Label()
         emitBranchGuard(mv, branch, elseLabel)
         val savedLocals = enterDestructuring(mv, branch)
-        val prev = scalarReturnCoercion
-        scalarReturnCoercion = true
-        emitAtom(mv, branch.body, null, doReturn = true)
-        scalarReturnCoercion = prev
+        emitBody()
         restoreDestructuring(savedLocals)
         // elseLabel is a jump target when EITHER a cond guard OR a visibility guard was emitted.
         if (branch.cond != null || branch.sourceOrdinal >= 0) mv.visitLabel(elseLabel)
@@ -1130,7 +1139,7 @@ class FunctionEmitter(
         // Resolve Atom params against the caller's bindings before testing the condition.
         for (i in function.params.indices) {
             if (function.params[i].type != GroundedType.ATOM) continue
-                mv.visitVarInsn(Opcodes.ALOAD, i)
+            mv.visitVarInsn(Opcodes.ALOAD, i)
             mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
                 RuntimeNames.MATCHER,
@@ -1155,7 +1164,7 @@ class FunctionEmitter(
         val savedLocals = destructuredLocals.toMap()
         for (binding in branch.destructuredBindings) {
             val localSlot = mv.newLocal(Type.getObjectType("net/singularity/jetta/compiler/frontend/ir/Atom"))
-                mv.visitVarInsn(Opcodes.ALOAD, binding.paramIndex)
+            mv.visitVarInsn(Opcodes.ALOAD, binding.paramIndex)
             for (pathIndex in binding.extractionPath) {
                 mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
                 mv.visitMethodInsn(
@@ -1180,11 +1189,13 @@ class FunctionEmitter(
         destructuredLocals.putAll(savedLocals)
     }
 
-    private fun emitMatchBranch(mv: LocalVariablesSorter, branch: MatchBranch, resultType: Atom, resultVar: Int, matchedVar: Int) {
-        val elseLabel = Label()
-        emitBranchGuard(mv, branch, elseLabel)
-        val savedLocals = enterDestructuring(mv, branch)
-
+    private fun emitMatchBranch(
+        mv: LocalVariablesSorter,
+        branch: MatchBranch,
+        resultType: Atom,
+        resultVar: Int,
+        matchedVar: Int,
+    ) = emitBranch(mv, branch) {
         mv.visitVarInsn(Opcodes.ALOAD, resultVar)
         emitAtom(mv, branch.body, null, false)
 
@@ -1219,16 +1230,7 @@ class FunctionEmitter(
             mv.visitInsn(Opcodes.ICONST_1)
             mv.visitVarInsn(Opcodes.ISTORE, matchedVar)
         }
-
-        restoreDestructuring(savedLocals)
-
-        // elseLabel is a jump target when EITHER a cond guard OR a visibility guard was emitted;
-        // a hidden rule jumps here, leaving `matched` false so emitMatch emits the inert form.
-        if (branch.cond != null || branch.sourceOrdinal >= 0) {
-            mv.visitLabel(elseLabel)
-        }
     }
-
 
     private fun emitSeq(mv: LocalVariablesSorter, arguments: List<Atom>, type: Atom) {
         emitLoadInt(arguments.size)
