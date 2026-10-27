@@ -19,13 +19,10 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.resolve.Context
 import net.singularity.jetta.compiler.frontend.resolve.getJvmClassName
 import net.singularity.jetta.compiler.frontend.resolve.ModuleInterface
-import net.singularity.jetta.compiler.frontend.rewrite.CompositeRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.ImportResolutionPass
-import net.singularity.jetta.compiler.frontend.rewrite.LambdaRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LetRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.ModuleCompilationCache
 import net.singularity.jetta.compiler.frontend.rewrite.PrecompiledModuleResolver
+import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
 import net.singularity.jetta.compiler.logger.LogLevel
 import net.singularity.jetta.compiler.parser.antlr.AntlrParserFacadeImpl
 import net.singularity.jetta.compiler.backend.registerExternals
@@ -125,17 +122,7 @@ class Compiler(
         val parsed = allSources.map { source ->
             val collector = mutableListOf<Expression>()
             atomsBySource[source] = collector
-            val rewriter = CompositeRewriter()
-            rewriter.add {
-                FunctionRewriter(
-                    messageCollector, context.getSpace(), collector,
-                    isReducibleName = { context.resolve(it) != null },
-                    inertParamsOf = { context.resolve(it)?.jvmMethod?.inertAtomParams.orEmpty() },
-                )
-            }
-            rewriter.add { LetRewriter() }
-            rewriter.add { LambdaRewriter(messageCollector) }
-            val result = rewriter.rewrite(source)
+            val result = preResolutionRewriter(context, messageCollector, collector).rewrite(source)
             context.addExternalFunctions(result)
             result
         }

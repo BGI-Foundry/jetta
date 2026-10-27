@@ -15,10 +15,8 @@ import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
 import net.singularity.jetta.compiler.frontend.resolve.Context
-import net.singularity.jetta.compiler.frontend.rewrite.CompositeRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LambdaRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LetRewriter
+import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
 import net.singularity.jetta.runtime.JettaProgram
 import net.singularity.jetta.runtime.space.SpaceImpl
 import java.util.concurrent.ConcurrentHashMap
@@ -143,18 +141,9 @@ object JettaJit {
         val messageCollector = MessageCollector()
         val context = newEvalContext(messageCollector, env)
 
-        val rewriter = CompositeRewriter()
-        // FunctionRewriter writes the `(= …)` rule into the context's space, which is why that
-        // space is a throwaway (see newEvalContext).
-        rewriter.add {
-            FunctionRewriter(
-                messageCollector, context.getSpace(),
-                isReducibleName = { context.resolve(it) != null },
-                inertParamsOf = { context.resolve(it)?.jvmMethod?.inertAtomParams.orEmpty() },
-            )
-        }
-        rewriter.add { LetRewriter() }
-        rewriter.add { LambdaRewriter(messageCollector) }
+        // The chain writes the `(= …)` rule into the context's space, which is why that space is a
+        // throwaway (see newEvalContext).
+        val rewriter = preResolutionRewriter(context, messageCollector)
         val resolved = context.resolve(rewriter.rewrite(source))
 
         if (messageCollector.hasErrors()) {

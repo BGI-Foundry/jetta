@@ -6,11 +6,9 @@ import net.singularity.jetta.compiler.backend.Emitter
 import net.singularity.jetta.compiler.backend.JettaRuntime
 import net.singularity.jetta.compiler.frontend.*
 import net.singularity.jetta.compiler.frontend.resolve.Context
-import net.singularity.jetta.compiler.frontend.rewrite.CompositeRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LambdaRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LetRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.RewriteException
+import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
 import net.singularity.jetta.compiler.logger.LogLevel
 import net.singularity.jetta.compiler.parser.antlr.AntlrParserFacadeImpl
 import net.singularity.jetta.compiler.backend.registerExternals
@@ -77,16 +75,7 @@ class ReplImpl(runtime: JettaRuntime = DefaultRuntime(), logLevel: LogLevel = Lo
 
     private fun compile(filename: String, code: String): List<CompilationResult> {
         val parser = createParserFacade()
-        val rewriter = CompositeRewriter()
-        rewriter.add {
-            FunctionRewriter(
-                messageCollector, context.getSpace(),
-                isReducibleName = { context.resolve(it) != null },
-                inertParamsOf = { context.resolve(it)?.jvmMethod?.inertAtomParams.orEmpty() },
-            )
-        }
-        rewriter.add { LetRewriter() }
-        rewriter.add { LambdaRewriter(messageCollector) }
+        val rewriter = preResolutionRewriter(context, messageCollector)
         val parsed = parser.parse(Source(filename, code), messageCollector)
         val result = try {
             rewriter.rewrite(parsed).let { context.resolve(it) }

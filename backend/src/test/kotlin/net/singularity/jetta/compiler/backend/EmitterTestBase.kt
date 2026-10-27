@@ -10,7 +10,7 @@ import net.singularity.jetta.compiler.frontend.resolve.JvmMethod
 import net.singularity.jetta.compiler.frontend.rewrite.CompositeRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.LambdaRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LetRewriter
+import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
 import net.singularity.jetta.compiler.logger.LogConfig
 import net.singularity.jetta.compiler.logger.LogLevel
 import net.singularity.jetta.compiler.logger.Logger
@@ -42,16 +42,7 @@ abstract class EmitterTestBase {
         val context = Context(messageCollector, mapImpl, flatMapImpl, SpaceImpl())
         init(context)
         val parser = createParserFacade()
-        val rewriter = CompositeRewriter()
-        rewriter.add {
-            FunctionRewriter(
-                messageCollector, context.getSpace(),
-                isReducibleName = { context.resolve(it) != null },
-                inertParamsOf = { context.resolve(it)?.jvmMethod?.inertAtomParams.orEmpty() },
-            )
-        }
-        rewriter.add { LetRewriter() }
-        rewriter.add { LambdaRewriter(messageCollector) }
+        val rewriter = preResolutionRewriter(context, messageCollector)
         val parsed = parser.parse(Source(filename, code), messageCollector)
         val result = rewriter.rewrite(parsed).let { context.resolveRecursively(it) }
         log.trace {
