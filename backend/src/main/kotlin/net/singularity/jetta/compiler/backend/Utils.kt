@@ -178,7 +178,7 @@ fun unwrapGroundedToPrimitive(mv: MethodVisitor, type: GroundedType) {
 fun unwrapReferenceToPrimitive(mv: MethodVisitor, type: GroundedType) {
     mv.visitMethodInsn(
         Opcodes.INVOKESTATIC,
-        "net/singularity/jetta/runtime/Convert",
+        RuntimeNames.CONVERT,
         "unwrapValue",
         "(Ljava/lang/Object;)Ljava/lang/Object;",
         false

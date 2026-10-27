@@ -503,7 +503,7 @@ class FunctionEmitter(
                 val invokedTypeDesc = buildString {
                     append('(')
                     capturedVariables.forEach { append(it.type!!.toJvmType()) }
-                    append(")L").append(JETTA_FUNCTION_INTERNAL_NAME).append(';')
+                    append(")L").append(RuntimeNames.JETTA_FUNCTION).append(';')
                 }
                 val implDesc = buildString {
                     append('(')
@@ -606,7 +606,7 @@ class FunctionEmitter(
         if (head.name !in declaredArrowNames) return
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
-            "net/singularity/jetta/runtime/JettaProgram",
+            RuntimeNames.JETTA_PROGRAM,
             "typeCheckInert",
             "(Lnet/singularity/jetta/compiler/frontend/ir/Expression;)" +
                 "Lnet/singularity/jetta/compiler/frontend/ir/Expression;",
@@ -695,7 +695,7 @@ class FunctionEmitter(
                             // value; coerce it to an Atom before the `Atom[]` store.
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/JettaProgram",
+                                RuntimeNames.JETTA_PROGRAM,
                                 "asQuotedAtom",
                                 "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
                                 false
@@ -848,7 +848,7 @@ class FunctionEmitter(
                         // as a bare String); coerce it to an Atom before the `Atom[]` store.
                         mv.visitMethodInsn(
                             Opcodes.INVOKESTATIC,
-                            "net/singularity/jetta/runtime/JettaProgram",
+                            RuntimeNames.JETTA_PROGRAM,
                             "asQuotedAtom",
                             "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
                             false
@@ -898,7 +898,7 @@ class FunctionEmitter(
         emitParamArgsArray(mv)
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
-            "net/singularity/jetta/runtime/functions/JettaCallSite",
+            RuntimeNames.JETTA_CALL_SITE,
             "nonReduced",
             "(Ljava/lang/String;[Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Expression;",
             false,
@@ -931,7 +931,7 @@ class FunctionEmitter(
         emitParamArgsArray(mv)
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
-            "net/singularity/jetta/runtime/functions/JettaCallSite",
+            RuntimeNames.JETTA_CALL_SITE,
             "reduceRelationalIfFree",
             "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/List;",
             false
@@ -1038,7 +1038,7 @@ class FunctionEmitter(
             emitParamArgsArray(mv)
             mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
-                "net/singularity/jetta/runtime/functions/JettaCallSite",
+                RuntimeNames.JETTA_CALL_SITE,
                 "nonReduced",
                 "(Ljava/lang/String;[Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Expression;",
                 false
@@ -1105,7 +1105,7 @@ class FunctionEmitter(
         emitParamArgsArray(mv)
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
-            "net/singularity/jetta/runtime/functions/JettaCallSite",
+            RuntimeNames.JETTA_CALL_SITE,
             "reduceOrInert",
             "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/List;",
             false
@@ -1127,7 +1127,7 @@ class FunctionEmitter(
             mv.visitLdcInsn(branch.sourceOrdinal)
             mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
-                "net/singularity/jetta/runtime/JettaProgram",
+                RuntimeNames.JETTA_PROGRAM,
                 "isRuleVisible",
                 "(I)Z",
                 false
@@ -1588,7 +1588,7 @@ class FunctionEmitter(
         }
         mv.visitMethodInsn(
             Opcodes.INVOKEINTERFACE,
-            JETTA_FUNCTION_INTERNAL_NAME,
+            RuntimeNames.JETTA_FUNCTION,
             "apply",
             "([Ljava/lang/Object;)Ljava/lang/Object;",
             true,

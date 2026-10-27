@@ -7,12 +7,6 @@ import org.objectweb.asm.Handle
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.commons.LocalVariablesSorter
 
-const val JETTA_FUNCTION_INTERNAL_NAME =
-    "net/singularity/jetta/runtime/functions/JettaFunction"
-
-private const val JETTA_LAMBDA_METAFACTORY_INTERNAL_NAME =
-    "net/singularity/jetta/runtime/functions/JettaLambdaMetafactory"
-
 private const val LAMBDA_BOOTSTRAP_DESCRIPTOR =
     "(Ljava/lang/invoke/MethodHandles\$Lookup;" +
         "Ljava/lang/String;" +
@@ -26,14 +20,11 @@ private const val LAMBDA_BOOTSTRAP_DESCRIPTOR =
  */
 val LAMBDA_BOOTSTRAP_HANDLE: Handle = Handle(
     Opcodes.H_INVOKESTATIC,
-    JETTA_LAMBDA_METAFACTORY_INTERNAL_NAME,
+    RuntimeNames.LAMBDA_METAFACTORY,
     "bootstrap",
     LAMBDA_BOOTSTRAP_DESCRIPTOR,
     false,
 )
-
-private const val JETTA_CALL_SITE_INTERNAL_NAME =
-    "net/singularity/jetta/runtime/functions/JettaCallSite"
 
 private const val CALL_SITE_BOOTSTRAP_DESCRIPTOR =
     "(Ljava/lang/invoke/MethodHandles\$Lookup;" +
@@ -52,7 +43,7 @@ private const val CALL_SITE_BOOTSTRAP_DESCRIPTOR =
  */
 val CALL_SITE_BOOTSTRAP_HANDLE: Handle = Handle(
     Opcodes.H_INVOKESTATIC,
-    JETTA_CALL_SITE_INTERNAL_NAME,
+    RuntimeNames.JETTA_CALL_SITE,
     "bootstrap",
     CALL_SITE_BOOTSTRAP_DESCRIPTOR,
     false,

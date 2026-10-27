@@ -115,7 +115,7 @@ class Emitter(
                             mv.visitLdcInsn(spaceContentHash)
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/JettaProgram",
+                                RuntimeNames.JETTA_PROGRAM,
                                 "init",
                                 "(Ljava/lang/String;ILjava/lang/String;)V",
                                 false
@@ -123,7 +123,7 @@ class Emitter(
                         } else {
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/JettaProgram",
+                                RuntimeNames.JETTA_PROGRAM,
                                 "init",
                                 "(Ljava/lang/String;)V",
                                 false
@@ -150,7 +150,7 @@ class Emitter(
                         if (callBound == null) {
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/DeepStack",
+                                RuntimeNames.DEEP_STACK,
                                 "runMain",
                                 "(Ljava/lang/String;)V",
                                 false,
@@ -161,7 +161,7 @@ class Emitter(
                             mv.visitLdcInsn(callBound)
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/DeepStack",
+                                RuntimeNames.DEEP_STACK,
                                 "runMain",
                                 "(Ljava/lang/String;I)V",
                                 false,

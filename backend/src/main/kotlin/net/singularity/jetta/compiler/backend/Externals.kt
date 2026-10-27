@@ -113,7 +113,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "match",
                 // Space is Object: a baked `&name` String or an Atom arriving through a variable.
                 // Pattern is Atom, not Expression, so `(match &kb $x $x)` is legal.
@@ -128,7 +128,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "matchReduce",
                 descriptor = "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;"
             ),
@@ -142,7 +142,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "matchReduceDeep",
                 descriptor = "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;"
             ),
@@ -156,7 +156,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "matchReduceTemplate",
                 descriptor = "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;"
             ),
@@ -167,7 +167,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/Convert",
+                owner = RuntimeNames.CONVERT,
                 name = "superpose",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;"
             ),
@@ -180,7 +180,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/Convert",
+                owner = RuntimeNames.CONVERT,
                 name = Predefined.SUPERPOSE_VALUE,
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;"
             ),
@@ -192,7 +192,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/Convert",
+                owner = RuntimeNames.CONVERT,
                 name = "empty",
                 descriptor = "()Ljava/util/List;"
             ),
@@ -204,7 +204,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/Convert",
+                owner = RuntimeNames.CONVERT,
                 name = "unique",
                 descriptor = "(Ljava/lang/Object;)Ljava/util/List;"
             ),
@@ -218,7 +218,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/Convert",
+                owner = RuntimeNames.CONVERT,
                 name = "__unquote",
                 descriptor = "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -232,7 +232,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "add-atom",
                 // The space is Object, like `match`'s: it may arrive as a variable's value, as in
                 // the stdlib's `(= (add-reduct $dst $atom) (add-atom $dst $atom))`.
@@ -248,7 +248,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "remove-atom",
                 // Object space and an inert atom — see `add-atom` above.
                 descriptor = "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
@@ -261,7 +261,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "get-atoms",
                 // Object space — see `add-atom` above.
                 descriptor = "(Ljava/lang/Object;)Ljava/util/List;"
@@ -275,7 +275,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "import!",
                 descriptor = "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -288,7 +288,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "is-var",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -303,7 +303,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "decons-atom",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -314,7 +314,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "cons-atom",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -335,7 +335,7 @@ fun registerExternals(context: Context) {
         context.addSystemFunction(
             ResolvedSymbol(
                 JvmMethod(
-                    owner = "net/singularity/jetta/runtime/MathOps",
+                    owner = RuntimeNames.MATH_OPS,
                     name = op,
                     descriptor = "($ATOM_D)$ATOM_D",
                 ),
@@ -348,7 +348,7 @@ fun registerExternals(context: Context) {
         context.addSystemFunction(
             ResolvedSymbol(
                 JvmMethod(
-                    owner = "net/singularity/jetta/runtime/MathOps",
+                    owner = RuntimeNames.MATH_OPS,
                     name = op,
                     descriptor = "($ATOM_D$ATOM_D)$ATOM_D",
                 ),
@@ -362,7 +362,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/AtomSetOps",
+                owner = RuntimeNames.ATOM_SET_OPS,
                 name = "unique-atom",
                 descriptor = "($ATOM_D)$ATOM_D",
             ),
@@ -374,7 +374,7 @@ fun registerExternals(context: Context) {
         context.addSystemFunction(
             ResolvedSymbol(
                 JvmMethod(
-                    owner = "net/singularity/jetta/runtime/AtomSetOps",
+                    owner = RuntimeNames.ATOM_SET_OPS,
                     name = op,
                     descriptor = "($ATOM_D$ATOM_D)$ATOM_D",
                 ),
@@ -388,7 +388,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "car-atom",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -399,7 +399,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "cdr-atom",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -412,7 +412,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "get-type",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;",
                 // Fully inert: `(drop (Cons 1 Nil))` is type-checked as written, not evaluated.
@@ -429,7 +429,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "for-each-in-atom",
                 descriptor = "($ATOM_D$ATOM_D)$ATOM_D",
                 inertAtomParams = setOf(0, 1)
@@ -443,7 +443,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "=alpha",
                 descriptor = "($ATOM_D$ATOM_D)$ATOM_D",
                 inertAtomParams = setOf(0, 1)
@@ -456,7 +456,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "get-type-space",
                 descriptor = "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;",
                 inertAtomParams = setOf(1)
@@ -471,7 +471,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "get-doc",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -482,7 +482,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "help!",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -496,7 +496,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "set-watermark!",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -529,7 +529,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "nop",
                 descriptor = "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -543,7 +543,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "new-state",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -554,7 +554,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "bind!",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -565,7 +565,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "get-state",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -576,7 +576,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "change-state!",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -589,7 +589,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/Convert",
+                owner = RuntimeNames.CONVERT,
                 name = "collapse",
                 descriptor = "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -602,7 +602,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/Convert",
+                owner = RuntimeNames.CONVERT,
                 name = "msort",
                 descriptor = "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -615,7 +615,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/Convert",
+                owner = RuntimeNames.CONVERT,
                 name = "once",
                 descriptor = "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -628,7 +628,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/functions/JettaJit",
+                owner = RuntimeNames.JETTA_JIT,
                 name = "eval",
                 // Object, not Atom: the argument may arrive as an already-evaluated result BAG,
                 // which is the reference stdlib's shape throughout (`(eval (get-metatype …))`).
@@ -645,7 +645,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/functions/JettaJit",
+                owner = RuntimeNames.JETTA_JIT,
                 name = "evalc",
                 descriptor = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;"
             ),
@@ -656,7 +656,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/functions/JettaJit",
+                owner = RuntimeNames.JETTA_JIT,
                 name = "metta",
                 descriptor = "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;"
             ),
@@ -667,7 +667,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "matchEval",
                 descriptor = "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/Expression;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/runtime/functions/JettaFunction;)Ljava/util/List;"
             ),
@@ -680,7 +680,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "letMatch",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Ljava/lang/Object;Lnet/singularity/jetta/runtime/functions/JettaFunction;)Ljava/util/List;",
                 // The pattern is data and must reach the matcher as written: otherwise a
@@ -697,7 +697,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = Predefined.FORCE,
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;",
                 inertAtomParams = setOf(0)
@@ -713,7 +713,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = Predefined.REDUCE,
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;"
             ),
@@ -729,7 +729,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "sealed",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
                 inertAtomParams = setOf(0, 1)
@@ -741,7 +741,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "atom-subst",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
                 inertAtomParams = setOf(0, 1, 2)
@@ -756,7 +756,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "context-space",
                 descriptor = "()Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
@@ -771,7 +771,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "_minimal-foldl-atom",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;",
                 inertAtomParams = setOf(0, 1, 2, 3, 4, 5)
@@ -794,7 +794,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "get-metatype",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
                 inertAtomParams = setOf(0)
@@ -810,7 +810,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "ifEqual",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/runtime/functions/JettaFunction;Lnet/singularity/jetta/runtime/functions/JettaFunction;)Ljava/util/List;",
                 inertAtomParams = setOf(0, 1)
@@ -833,7 +833,7 @@ fun registerExternals(context: Context) {
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
-                owner = "net/singularity/jetta/runtime/JettaProgram",
+                owner = RuntimeNames.JETTA_PROGRAM,
                 name = "unifyMatch",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/runtime/functions/JettaFunction;Lnet/singularity/jetta/runtime/functions/JettaFunction;)Ljava/util/List;",
                 inertAtomParams = setOf(0, 1, 2)
