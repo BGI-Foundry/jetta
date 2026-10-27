@@ -3,7 +3,6 @@ package net.singularity.jetta.compiler.frontend.ir
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
 
-
 object Predefined {
     const val ANNOTATION = "@"
     const val PATTERN = "="
@@ -42,6 +41,23 @@ object Predefined {
     const val REDUCE = "__reduce"
     /** `superpose` over an EVALUATED argument — the union `FunctionRewriter.unionSuperpose` builds. */
     const val SUPERPOSE_VALUE = "__superpose"
+
+    /** The grounded arithmetic operators, whose result is a number. */
+    val ARITHMETIC_OPS = setOf(PLUS, MINUS, TIMES, DIVIDE, DIV, MOD)
+
+    /**
+     * Non-determinism barriers: grounded functions that consume the whole bag of each argument
+     * (`assertEqual` compares bags as multisets). A multivalued call in their argument position is
+     * passed as a List rather than lifted into a map/flat-map.
+     */
+    val BARRIER_FUNCTIONS = setOf("collapse", "assertEqual", "assertEqualToResult", "msort", "once", "unique")
+}
+
+/** The name of an operator head, whether it is stored as a [Special] or a [Symbol]. */
+fun Atom?.operatorName(): String? = when (this) {
+    is Special -> value
+    is Symbol -> name
+    else -> null
 }
 
 object PredefinedAtoms {

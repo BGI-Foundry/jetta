@@ -120,7 +120,7 @@ class LowerAssertExpressionsRewriter : Rewriter {
      */
     private fun hasReducibleGroundedError(expression: Expression): Boolean =
         expression.atoms.drop(1).any { arg ->
-            arg is Expression && groundedOpName(arg.atoms.firstOrNull()) in GROUNDED_ERROR_OPS &&
+            arg is Expression && arg.atoms.firstOrNull().operatorName() in GROUNDED_ERROR_OPS &&
                 arg.atoms.drop(1).any { it.type == GroundedType.STRING }
         }
 
@@ -133,26 +133,14 @@ class LowerAssertExpressionsRewriter : Rewriter {
         expression.atoms.drop(1).any { arg ->
             if (arg !is Expression) return@any false
             val operands = arg.atoms.drop(1)
-            groundedOpName(arg.atoms.firstOrNull()) in ARITHMETIC_OPS &&
+            arg.atoms.firstOrNull().operatorName() in Predefined.ARITHMETIC_OPS &&
                 operands.isNotEmpty() && operands.all { it.type in NUMERIC_TYPES }
         }
-
-    /** The surface name of a grounded-op head, whether stored as [Special] or [Symbol]. */
-    private fun groundedOpName(head: Atom?): String? = when (head) {
-        is Special -> head.value
-        is Symbol -> head.name
-        else -> null
-    }
 
     companion object {
         private val GROUNDED_ERROR_OPS = setOf(
             Predefined.PLUS, Predefined.MINUS, Predefined.TIMES,
             Predefined.COND_EQ, Predefined.COND_NEQ,
-        )
-
-        private val ARITHMETIC_OPS = setOf(
-            Predefined.PLUS, Predefined.MINUS, Predefined.TIMES,
-            Predefined.DIVIDE, Predefined.DIV, Predefined.MOD,
         )
 
         private val NUMERIC_TYPES = setOf<Atom>(

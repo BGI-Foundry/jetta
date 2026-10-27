@@ -10,12 +10,6 @@ import net.singularity.jetta.compiler.frontend.resolve.isShadowedByRuntime
 class CanonicalFormRewriter(
     private val context: Context,
 ) : Rewriter {
-    companion object {
-        // Non-determinism barriers: grounded functions that consume the whole bag of each
-        // argument (e.g. `assertEqual` compares full bags as multisets). A multivalued call in
-        // their argument position is passed as a List rather than lifted into a map/flat-map.
-        private val BARRIER_FUNCTIONS = setOf("collapse", "assertEqual", "assertEqualToResult", "msort", "once", "unique")
-    }
 
     private var variableCount = 0
     private var functionCount = 0
@@ -240,7 +234,7 @@ class CanonicalFormRewriter(
         // registered leaf call; the parent is lifted over its result bag:
         // `(ift (And …) T)` → `flat-map?(\$c. (ift $c T), (And …))`. Such arguments are
         // replaced by a fresh variable and lifted below. Under a barrier they are passed whole.
-        val isBarrierParent = (expression.atoms.getOrNull(0) as? Symbol)?.name in BARRIER_FUNCTIONS
+        val isBarrierParent = (expression.atoms.getOrNull(0) as? Symbol)?.name in Predefined.BARRIER_FUNCTIONS
         // Inert-ATOM parameters (`get-type`, JvmMethod.inertAtomParams) take the unreduced
         // term, so such an argument is never lifted: `(get-type (Mortal Plato))` must see
         // `(Mortal Plato)`, not its reductions.
@@ -565,7 +559,7 @@ class CanonicalFormRewriter(
                         atom.id
                     } else reducedScopeId
 
-                    val childIsBarrierArg = (atom.atoms[0] as? Symbol)?.name in BARRIER_FUNCTIONS
+                    val childIsBarrierArg = (atom.atoms[0] as? Symbol)?.name in Predefined.BARRIER_FUNCTIONS
 
                     // An inert-ATOM argument (`get-type`) stays raw in rewriteExpression, so
                     // nothing inside it may register a lift.
@@ -600,7 +594,7 @@ class CanonicalFormRewriter(
 
     private fun isScalarBarrierCall(atom: Expression): Boolean {
         val name = (atom.atoms[0] as? Symbol)?.name ?: return false
-        return name in BARRIER_FUNCTIONS && !isMultivaluedHead(name, atom.atoms.size - 1)
+        return name in Predefined.BARRIER_FUNCTIONS && !isMultivaluedHead(name, atom.atoms.size - 1)
     }
 
     private fun Expression.checkIsNonDeterministicRecursively(): Boolean {

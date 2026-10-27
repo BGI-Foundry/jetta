@@ -680,17 +680,8 @@ class Context private constructor(
             hasUnreducibleArithmeticOperand(atom.arguments(), scope)
 
     /** The surface name of an arithmetic head, whether stored as [Special] or [Symbol]. */
-    private fun arithmeticOpName(head: Atom?): String? {
-        val name = when (head) {
-            is Special -> head.value
-            is Symbol -> head.name
-            else -> null
-        }
-        return name?.takeIf {
-            it == Predefined.PLUS || it == Predefined.MINUS || it == Predefined.TIMES ||
-                it == Predefined.DIVIDE || it == Predefined.DIV || it == Predefined.MOD
-        }
-    }
+    private fun arithmeticOpName(head: Atom?): String? =
+        head.operatorName()?.takeIf { it in Predefined.ARITHMETIC_OPS }
 
     /**
      * `==`/`!=` are grounded `(-> $t $t Bool)`. Detects a statically known numeric-vs-`String`

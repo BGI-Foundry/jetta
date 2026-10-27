@@ -6,6 +6,7 @@ import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.FunctionDefinition
 import net.singularity.jetta.compiler.frontend.ir.Lambda
 import net.singularity.jetta.compiler.frontend.ir.Match
+import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.PredefinedAtoms
 import net.singularity.jetta.compiler.frontend.ir.isQuoteHead
 import net.singularity.jetta.compiler.frontend.ir.Symbol
@@ -13,11 +14,6 @@ import net.singularity.jetta.compiler.frontend.resolve.isMultivalued
 import net.singularity.jetta.compiler.frontend.resolve.isShadowedByRuntime
 
 class MarkMultivaluedFunctionsRewriter(val functions: MutableMap<String, FunctionDefinition>) : Rewriter {
-    companion object {
-        // Non-determinism barriers — see CanonicalFormRewriter.BARRIER_FUNCTIONS.
-        private val BARRIER_FUNCTIONS = setOf("collapse", "assertEqual", "assertEqualToResult", "msort", "once", "unique")
-    }
-
     override fun rewrite(source: ParsedSource): ParsedSource {
         source.code.forEach {
             val def = it as FunctionDefinition
@@ -47,7 +43,7 @@ class MarkMultivaluedFunctionsRewriter(val functions: MutableMap<String, Functio
                 if (atom.atoms[0].isQuoteHead()) return false
                 // Non-determinism barriers consume the whole bag of their arguments, so a
                 // multivalued call inside them does not make the caller multivalued.
-                if ((atom.atoms[0] as? Symbol)?.name in BARRIER_FUNCTIONS) return false
+                if ((atom.atoms[0] as? Symbol)?.name in Predefined.BARRIER_FUNCTIONS) return false
                 // A `let` is an immediately applied lambda by now (LetRewriter and LambdaRewriter
                 // run upstream), so a lambda in HEAD position is followed into its body. A lambda
                 // in an argument slot is a value: its bag belongs to whoever applies it.

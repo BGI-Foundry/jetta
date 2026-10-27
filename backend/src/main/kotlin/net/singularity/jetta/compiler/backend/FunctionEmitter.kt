@@ -560,7 +560,7 @@ class FunctionEmitter(
     private fun isGroundedArithmetic(atom: Expression): Boolean {
         val head = atom.atoms.firstOrNull() as? Special ?: return false
         val type = atom.type
-        if (head.value !in ARITHMETIC_OPS || type !is GroundedType || !type.isGroundedValue()) {
+        if (head.value !in Predefined.ARITHMETIC_OPS || type !is GroundedType || !type.isGroundedValue()) {
             return false
         }
         // Only literal operands (or nested arithmetic over them). A variable or call operand is
@@ -1794,7 +1794,7 @@ class FunctionEmitter(
      *  arithmetic head, `ATOM` type and no resolved callee. Counterpart of [isGroundedArithmetic]. */
     private fun isInertArithmetic(atom: Atom): Boolean =
         atom is Expression && atom.type == GroundedType.ATOM && atom.resolved == null &&
-            (atom.atoms.firstOrNull() as? Special)?.value in ARITHMETIC_OPS
+            (atom.atoms.firstOrNull() as? Special)?.value in Predefined.ARITHMETIC_OPS
 
     /**
      * Arguments of [atom] that may be an `(Error … (BadArgType …))` at run time: unreducible
@@ -2454,12 +2454,6 @@ class FunctionEmitter(
     }
 
     companion object {
-        /** Grounded arithmetic heads, whose result is a number. */
-        private val ARITHMETIC_OPS = setOf(
-            Predefined.PLUS, Predefined.MINUS, Predefined.TIMES,
-            Predefined.DIVIDE, Predefined.DIV, Predefined.MOD,
-        )
-
         /** The `change-state!` builtin's runtime method name — the one type-checked state write. */
         private const val CHANGE_STATE = "change-state!"
     }
