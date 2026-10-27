@@ -7,7 +7,6 @@ import net.singularity.jetta.compiler.frontend.ir.ResolvedSymbol
 import net.singularity.jetta.compiler.frontend.ir.SeqType
 import net.singularity.jetta.compiler.frontend.resolve.Context
 import net.singularity.jetta.compiler.frontend.resolve.JvmMethod
-import org.objectweb.asm.Type
 
 fun registerExternals(context: Context) {
     val random = JvmMethod(

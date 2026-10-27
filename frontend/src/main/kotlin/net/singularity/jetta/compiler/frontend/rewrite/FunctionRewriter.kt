@@ -3,11 +3,8 @@ package net.singularity.jetta.compiler.frontend.rewrite
 import net.singularity.jetta.compiler.frontend.MessageCollector
 import net.singularity.jetta.compiler.frontend.ParsedSource
 import net.singularity.jetta.compiler.frontend.ir.*
-import net.singularity.jetta.compiler.frontend.ir.Match
-import net.singularity.jetta.compiler.frontend.ir.MatchBranch
 import net.singularity.jetta.compiler.frontend.rewrite.messages.ExpectVariableOrConstantButFoundMessage
 import net.singularity.jetta.runtime.space.Space
-import kotlin.math.exp
 
 class FunctionRewriter(
     val messageCollector: MessageCollector,
@@ -280,7 +277,6 @@ class FunctionRewriter(
     }
 
     private fun substitute(
-        arrowType: ArrowType?,
         pattern: Pattern,
         branchIndex: Int,
     ): Pair<Atom, List<DestructureBinding>> {
@@ -288,7 +284,6 @@ class FunctionRewriter(
         val destructuredBindings = mutableListOf<DestructureBinding>()
 
         if (isConstantExpression(pattern.value)) return pattern.value to emptyList()
-        val types = mutableListOf<Atom>()
         pattern.pattern.atoms.drop(1).forEachIndexed { index, atom ->
             when (atom) {
                 is Variable -> {
@@ -317,7 +312,6 @@ class FunctionRewriter(
                 changeVariables[name] = "${name}__c$branchIndex"
             }
         }
-        if (arrowType != null) types.add(arrowType.types.last())
         return changeVariables.rewriteAtom(pattern.value) to destructuredBindings
     }
 
@@ -631,7 +625,7 @@ class FunctionRewriter(
                     params,
                     arrowType,
                     Match(list.mapIndexed { branchIndex, it ->
-                        val (body, bindings) = substitute(arrowType, it, branchIndex)
+                        val (body, bindings) = substitute(it, branchIndex)
                         MatchBranch(
                             mkCond(params, it.pattern),
                             body,
@@ -1950,30 +1944,18 @@ class FunctionRewriter(
                     literalExpressionParams[symbol.name] = literalAtomIndices(expression.atoms[2], "Expression")
                     if (declaresAtomResult(expression.atoms[2])) literalAtomResults += symbol.name
                     typeInfo[symbol.name] = rewriteAtom(expression.atoms[2]).asType()
-                    // ALSO keep the type as a space fact so it is visible at runtime
-                    // (`get-doc` / future `get-type` query `&self`). This is additive: the
-                    // compile-time `typeInfo` inference above is unchanged. The RAW expression
-                    // is stored, so the arrow stays a readable `(-> …)` Expression rather than
-                    // the type-erased ATOM `rewriteAtom` would produce.
-                    addAsFact(expression)
-                } else {
-                    // Type for a non-Symbol form, e.g. `(: (A B) PairAB)`. Keep it in
-                    // the space as a typed fact; the resolver's per-symbol typeInfo
-                    // doesn't apply.
-                    addAsFact(expression)
                 }
+                // Every type is also a space fact, visible to runtime `get-type`/`get-doc`. The RAW
+                // expression is stored, so an arrow stays a readable `(-> …)` rather than the
+                // type-erased ATOM `rewriteAtom` produces.
+                addAsFact(expression)
             }
 
             Predefined.ANNOTATION -> {
                 val symbol = expression.atoms[1] as? Symbol
-                if (symbol != null) {
-                    annotations[symbol.name] = expression.atoms.drop(2)
-                    // ALSO reach the space so `get-doc` can query documentation at runtime
-                    // (the compile-time `annotations` map keys by tag and is never read back).
-                    addAsFact(expression)
-                } else {
-                    addAsFact(expression)
-                }
+                if (symbol != null) annotations[symbol.name] = expression.atoms.drop(2)
+                // Also a space fact, so `get-doc` can query documentation at runtime.
+                addAsFact(expression)
             }
 
             else -> addAsFact(expression)

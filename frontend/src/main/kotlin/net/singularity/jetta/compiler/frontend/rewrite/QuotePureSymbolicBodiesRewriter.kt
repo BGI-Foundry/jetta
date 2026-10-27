@@ -27,19 +27,13 @@ class QuotePureSymbolicBodiesRewriter : Rewriter {
         when (atom) {
             is Match -> atom.copy(
                 branches = atom.branches.map { branch ->
-                    branch.copy(body = rewriteBranchBody(branch.body))
+                    branch.copy(body = rewriteFunctionBody(branch.body))
                 }
             )
             else -> rewriteFunctionBody(atom)
         }
 
     private fun rewriteFunctionBody(atom: Atom): Atom =
-        when (atom) {
-            is Expression -> if (shouldQuoteWholeBody(atom)) quote(atom) else atom
-            else -> atom
-        }
-
-    private fun rewriteBranchBody(atom: Atom): Atom =
         when (atom) {
             is Expression -> if (shouldQuoteWholeBody(atom)) quote(atom) else atom
             else -> atom

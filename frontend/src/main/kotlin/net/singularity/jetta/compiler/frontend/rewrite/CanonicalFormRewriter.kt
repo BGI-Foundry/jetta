@@ -1,6 +1,5 @@
 package net.singularity.jetta.compiler.frontend.rewrite
 
-import net.singularity.jetta.compiler.frontend.MessageCollector
 import net.singularity.jetta.compiler.frontend.ParsedSource
 import net.singularity.jetta.compiler.frontend.ir.*
 import net.singularity.jetta.compiler.frontend.resolve.Context
@@ -9,7 +8,6 @@ import net.singularity.jetta.compiler.frontend.resolve.isMultivalued
 import net.singularity.jetta.compiler.frontend.resolve.isShadowedByRuntime
 
 class CanonicalFormRewriter(
-    val messageCollector: MessageCollector,
     private val context: Context,
 ) : Rewriter {
     companion object {

@@ -139,7 +139,7 @@ class Emitter(
                         }
                     }
                     FunctionEmitter(
-                        mv, node, true, null, moduleSpaceName, className, declaredTypeNames, declaredArrowNames,
+                        mv, node, moduleSpaceName, className, declaredTypeNames, declaredArrowNames,
                     ).emit()
                     if (emitMain && node.name == FunctionRewriter.MAIN) {
                         val mainDesc = node.getJvmDescriptor()

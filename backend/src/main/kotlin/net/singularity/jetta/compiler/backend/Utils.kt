@@ -1,16 +1,10 @@
 package net.singularity.jetta.compiler.backend
 
 import net.singularity.jetta.compiler.frontend.ir.*
-import net.singularity.jetta.compiler.frontend.resolve.toJvmType
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.commons.LocalVariablesSorter
 
-/**
- * A grounded VALUE type — one compiled as a raw JVM primitive or bare String, not as an
- * [net.singularity.jetta.compiler.frontend.ir.Atom] reference. Such a value must be boxed
- * and wrapped in a `Grounded` to live inside quoted/Atom-typed data.
- */
 /** A type whose parameter slot physically holds a JVM primitive, so `ALOAD` cannot read it. */
 private fun GroundedType.isPrimitiveSlot(): Boolean = when (this) {
     GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.BOOLEAN -> true
@@ -52,6 +46,11 @@ private fun loadPrimitiveSlotAsGrounded(mv: MethodVisitor, type: GroundedType, s
     )
 }
 
+/**
+ * A grounded VALUE type — one compiled as a raw JVM primitive or bare String, not as an
+ * [net.singularity.jetta.compiler.frontend.ir.Atom] reference. Such a value must be boxed
+ * and wrapped in a `Grounded` to live inside quoted/Atom-typed data.
+ */
 fun GroundedType.isGroundedValue(): Boolean = when (this) {
     GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE,
     GroundedType.BOOLEAN, GroundedType.STRING -> true
@@ -92,26 +91,12 @@ fun emitLoadVar(
     mv: MethodVisitor,
     variable: Variable,
     params: List<Variable>,
-    isStatic: Boolean,
-    className: String?
 ) {
-    fun emitField() {
-        mv.visitVarInsn(Opcodes.ALOAD, 0)
-        mv.visitFieldInsn(
-            Opcodes.GETFIELD,
-            className ?: throw IllegalArgumentException(variable.toString()),
-            variable.name,
-            variable.type!!.toJvmType()
-        )
-    }
-
-    val offset = if (isStatic) 0 else 1
     val index = params.getParameterIndex(variable)
 
-    // Variable not found in params and no class to load field from —
-    // this is a match-time variable (e.g., nested pattern variable).
-    // Generate a runtime Variable object so it can be resolved by the matcher.
-    if (index < 0 && className == null) {
+    // Not a parameter: a match-time variable (e.g. a nested pattern variable), emitted as a
+    // runtime Variable object for the matcher to resolve.
+    if (index < 0) {
         emitNewVariable(mv, variable.name)
         return
     }
@@ -129,7 +114,7 @@ fun emitLoadVar(
         (usage == GroundedType.INT || usage == GroundedType.LONG ||
             usage == GroundedType.DOUBLE || usage == GroundedType.BOOLEAN)
     ) {
-        mv.visitVarInsn(Opcodes.ALOAD, index + offset)
+        mv.visitVarInsn(Opcodes.ALOAD, index)
         unwrapGroundedToPrimitive(mv, usage as GroundedType)
         return
     }
@@ -139,7 +124,7 @@ fun emitLoadVar(
     // A bare ALOAD leaves an `Atom`, which the verifier rejects where `Expression` is required
     // (Atom is a supertype, not a subtype) — downcast to the usage type.
     if (index >= 0 && slotIsBroadRef && usage == GroundedType.EXPRESSION) {
-        mv.visitVarInsn(Opcodes.ALOAD, index + offset)
+        mv.visitVarInsn(Opcodes.ALOAD, index)
         mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
         return
     }
@@ -154,32 +139,17 @@ fun emitLoadVar(
     // A `String` slot is deliberately not included: it is already a reference, so the load itself
     // verifies, and wrapping it here would change how existing string paths reach Atom positions.
     if (index >= 0 && usage.isBroadRef() && slotType is GroundedType && slotType.isPrimitiveSlot()) {
-        loadPrimitiveSlotAsGrounded(mv, slotType, index + offset)
+        loadPrimitiveSlotAsGrounded(mv, slotType, index)
         return
     }
 
     when (variable.type) {
         GroundedType.INT,
-        GroundedType.BOOLEAN -> {
-            if (index < 0)
-                emitField()
-            else
-                mv.visitVarInsn(Opcodes.ILOAD, index + offset)
-        }
+        GroundedType.BOOLEAN -> mv.visitVarInsn(Opcodes.ILOAD, index)
 
-        GroundedType.LONG -> {
-            if (index < 0)
-                emitField()
-            else
-                mv.visitVarInsn(Opcodes.LLOAD, index + offset)
-        }
+        GroundedType.LONG -> mv.visitVarInsn(Opcodes.LLOAD, index)
 
-        GroundedType.DOUBLE -> {
-            if (index < 0)
-                emitField()
-            else
-                mv.visitVarInsn(Opcodes.DLOAD, index + offset)
-        }
+        GroundedType.DOUBLE -> mv.visitVarInsn(Opcodes.DLOAD, index)
 
         GroundedType.STRING,
         GroundedType.ANY,
@@ -189,12 +159,7 @@ fun emitLoadVar(
         GroundedType.ATOM,
         GroundedType.EXPRESSION,
         is ArrowType,
-        is SeqType -> {
-            if (index < 0)
-                emitField()
-            else
-                mv.visitVarInsn(Opcodes.ALOAD, index + offset)
-        }
+        is SeqType -> mv.visitVarInsn(Opcodes.ALOAD, index)
 
         else -> TODO("Not implemented yet " + variable + " (" + variable.type + ")")
     }

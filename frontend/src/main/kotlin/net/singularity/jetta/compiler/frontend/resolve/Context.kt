@@ -51,7 +51,6 @@ class Context private constructor(
     private val unresolvedElements = mutableMapOf<Int, AtomWithTypeInfo>()
     private val nodesToReplace = mutableMapOf<Atom, Atom>()
     private var main: FunctionDefinition? = null
-    private var typeInferenceDone = false
     private val mapSymbol = mapImpl?.let { ResolvedSymbol(it, null, false) }
     private val flatMapSymbol = flatMapImpl?.let { ResolvedSymbol(it, null, false) }
     private val matchPatterns = mutableSetOf<Expression>()
@@ -91,7 +90,6 @@ class Context private constructor(
 
     private fun cleanUp() {
         unresolvedElements.clear()
-        typeInferenceDone = false
     }
 
     fun clearMessages() {
@@ -603,7 +601,6 @@ class Context private constructor(
                     logger.debug { "  [$id] atom=${data.atom}, scope=${data.info}" }
                 }
                 unresolvedElements
-                unresolvedElements
                     .toList()
                     .map { (_, data) -> data.info }
                     .toSet()
@@ -647,7 +644,6 @@ class Context private constructor(
                 }
             }
         }
-        typeInferenceDone = true
     }
 
     private fun refineFunctionArrowTypes(): Boolean {
@@ -981,39 +977,9 @@ class Context private constructor(
     }
 
     private fun validateSpecialExpression(expression: Expression, special: Special) {
-        when (special.value) {
-            Predefined.QUOTE -> {
-                // Quoted content is data, not executable code.
-            }
-
-            Predefined.IF,
-            Predefined.COND_EQ,
-            Predefined.COND_NEQ,
-            Predefined.COND_LT,
-            Predefined.COND_GT,
-            Predefined.COND_LE,
-            Predefined.COND_GE,
-            Predefined.TIMES,
-            Predefined.MINUS,
-            Predefined.PLUS,
-            Predefined.DIVIDE,
-            Predefined.DIV,
-            Predefined.MOD,
-            Predefined.RUN_SEQ,
-            Predefined.NOT,
-            Predefined.AND,
-            Predefined.OR,
-            Predefined.XOR,
-            Predefined.SEQ,
-            Predefined.MAP_,
-            Predefined.FLAT_MAP_ -> {
-                expression.arguments().forEach { validateExecutableAtom(it) }
-            }
-
-            else -> {
-                expression.arguments().forEach { validateExecutableAtom(it) }
-            }
-        }
+        // Quoted content is data, not executable code.
+        if (special.value == Predefined.QUOTE) return
+        expression.arguments().forEach { validateExecutableAtom(it) }
     }
 
     /**
@@ -1654,7 +1620,7 @@ class Context private constructor(
         rewriter.add { MarkMultivaluedFunctionsRewriter(functions) }
         rewriter.add { LowerAssertExpressionsRewriter() }
         rewriter.add { QuotePureSymbolicBodiesRewriter() }
-        rewriter.add { CanonicalFormRewriter(messageCollector, this) }
+        rewriter.add { CanonicalFormRewriter(this) }
         val res = rewriter.rewrite(source)
         return res
     }

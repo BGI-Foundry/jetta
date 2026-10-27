@@ -88,10 +88,7 @@ fun FunctionDefinition.getJvmDescriptor(): String =
     } else {
         val sb = StringBuilder()
         sb.append("(")
-        if (arrowType == null) {
-            println("STOP: " + this)
-        }
-        arrowType!!.types.dropLast(1).forEach {
+        checkNotNull(arrowType) { "untyped function $this" }.types.dropLast(1).forEach {
             sb.append(it.toJvmType())
         }
         sb.append(")")
@@ -137,15 +134,10 @@ fun FunctionDefinition.isMultivalued(): Boolean =
 fun FunctionDefinition.isShadowedByRuntime(): Boolean =
     annotations.find { it == PredefinedAtoms.SHADOWED_BY_RUNTIME } != null
 
-fun FunctionDefinition.isExport(): Boolean =
-    annotations.find { (it as? Symbol)?.name == "export" } != null
-
-
 fun JvmMethod.returnType(): Atom =
     toType(descriptor.substring(descriptor.indexOf(')') + 1))
 
 fun JvmMethod.arrowType(): ArrowType = ArrowType(
-//    (signature ?: descriptor).parseDescriptor().map(::toType)
     descriptor.parseDescriptor().map(::toType)
 )
 

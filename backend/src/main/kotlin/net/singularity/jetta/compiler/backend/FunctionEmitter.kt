@@ -9,11 +9,9 @@ import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
 import org.objectweb.asm.commons.LocalVariablesSorter
 
-open class FunctionEmitter(
+class FunctionEmitter(
     private val mv: LocalVariablesSorter,
     private val function: FunctionLike,
-    private val isStatic: Boolean,
-    private val className: String?,
     /**
      * Name of the module being compiled — the same string the entry's `__main` passes
      * to `JettaProgram.init`. Baked into bytecode at every `&self` reference so each
@@ -87,7 +85,7 @@ open class FunctionEmitter(
         val runTerm = topLevelRunTerm()
         if (runTerm == null) {
             emitBody()
-            mv.visitMaxs(maxStack, maxLocals)
+            mv.visitMaxs(0, 0)
             return
         }
 
@@ -116,7 +114,7 @@ open class FunctionEmitter(
             false,
         )
         mv.visitInsn(Opcodes.ATHROW)
-        mv.visitMaxs(maxStack, maxLocals)
+        mv.visitMaxs(0, 0)
     }
 
     private fun emitBody() {
@@ -182,9 +180,6 @@ open class FunctionEmitter(
         }
         else -> false
     }
-
-    protected var maxStack = 0
-    protected var maxLocals = function.params.size
 
     private fun emitLoadInt(value: Int) = emitLoadInt(mv, value)
 
@@ -284,7 +279,7 @@ open class FunctionEmitter(
         }
     }
 
-    protected fun emitLineNumber(atom: Atom) {
+    private fun emitLineNumber(atom: Atom) {
         atom.position?.let {
             val label = Label()
             mv.visitLabel(label)
@@ -292,7 +287,7 @@ open class FunctionEmitter(
         }
     }
 
-    protected fun emitAtom(
+    private fun emitAtom(
         mv: LocalVariablesSorter,
         atom: Atom,
         exit: Label?,
@@ -581,7 +576,7 @@ open class FunctionEmitter(
                 } else {
                     val paramIndex = function.getParameterIndex(atom)
                     if (paramIndex >= 0) {
-                        emitLoadVar(mv, atom, function.params, isStatic, className)
+                        emitLoadVar(mv, atom, function.params)
                     } else {
                         // True free variable — create a raw Variable for match unification, but
                         // resolve it against the live bindings first. This is a VALUE position
@@ -619,7 +614,7 @@ open class FunctionEmitter(
                     if (destrSlot != null) {
                         mv.visitVarInsn(Opcodes.ALOAD, destrSlot)
                     } else {
-                        emitLoadVar(mv, it, function.params, isStatic, className)
+                        emitLoadVar(mv, it, function.params)
                     }
                 }
                 val invokedTypeDesc = buildString {
@@ -994,7 +989,7 @@ open class FunctionEmitter(
                     // Atom. This is what makes `(eval '(+ $x 1))` capture `$x`'s value.
                     mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Grounded::class.java))
                     mv.visitInsn(Opcodes.DUP)
-                    emitLoadVar(mv, param, function.params, isStatic, className)
+                    emitLoadVar(mv, param, function.params)
                     boxIfNeeded(mv, paramType)
                     mv.visitInsn(Opcodes.ACONST_NULL)
                     emitLoadInt(2)
@@ -1010,7 +1005,7 @@ open class FunctionEmitter(
                     // Use emitLoadVar which handles function params, captured
                     // lambda fields, AND falls back to emitNewVariable for
                     // truly free pattern variables (when className == null).
-                    emitLoadVar(mv, atom, function.params, isStatic, className)
+                    emitLoadVar(mv, atom, function.params)
                     if (paramType == GroundedType.ANY) {
                         // An `Any` parameter is an `Object` slot the compiler cannot narrow, and a
                         // quoted Expression holds `Atom[]` — so whatever it happens to carry must
@@ -1290,13 +1285,12 @@ open class FunctionEmitter(
      * other references loaded raw. Shared by the non-reduction fallbacks.
      */
     private fun emitParamArgsArray(mv: LocalVariablesSorter) {
-        val paramOffset = if (isStatic) 0 else 1
         emitLoadInt(function.params.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         function.params.forEachIndexed { i, param ->
             mv.visitInsn(Opcodes.DUP)
             emitLoadInt(i)
-            val slot = i + paramOffset
+            val slot = i
             when (val t = param.type) {
                 GroundedType.INT, GroundedType.BOOLEAN -> {
                     mv.visitVarInsn(Opcodes.ILOAD, slot); emitBoxingIfNeeded(t)
@@ -1378,8 +1372,7 @@ open class FunctionEmitter(
         // Variables passed from callers have their bindings applied before matching.
         for (i in function.params.indices) {
             if (function.params[i].type != GroundedType.ATOM) continue
-            val paramOffset = if (isStatic) 0 else 1
-            mv.visitVarInsn(Opcodes.ALOAD, i + paramOffset)
+                mv.visitVarInsn(Opcodes.ALOAD, i)
             mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
                 RuntimeNames.MATCHER,
@@ -1387,7 +1380,7 @@ open class FunctionEmitter(
                 "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
                 false
             )
-            mv.visitVarInsn(Opcodes.ASTORE, i + paramOffset)
+            mv.visitVarInsn(Opcodes.ASTORE, i)
         }
         val label = Label()
         emitBooleanExpr(mv, cond, label)
@@ -1405,8 +1398,7 @@ open class FunctionEmitter(
         val savedLocals = destructuredLocals.toMap()
         for (binding in branch.destructuredBindings) {
             val localSlot = mv.newLocal(Type.getObjectType("net/singularity/jetta/compiler/frontend/ir/Atom"))
-            val paramOffset = if (isStatic) 0 else 1
-            mv.visitVarInsn(Opcodes.ALOAD, binding.paramIndex + paramOffset)
+                mv.visitVarInsn(Opcodes.ALOAD, binding.paramIndex)
             for (pathIndex in binding.extractionPath) {
                 mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
                 mv.visitMethodInsn(
@@ -1944,7 +1936,7 @@ open class FunctionEmitter(
         if (slot != null) {
             mv.visitVarInsn(Opcodes.ALOAD, slot)
         } else {
-            emitLoadVar(mv, variable, function.params, isStatic, className)
+            emitLoadVar(mv, variable, function.params)
         }
         emitLoadInt(arguments.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
@@ -2360,7 +2352,7 @@ open class FunctionEmitter(
             mv.visitJumpInsn(Opcodes.GOTO, exit)
         }
 
-        fun emitDoubleGt(left: Atom, right: Atom, branchOpcode: Int) {
+        fun emitDoubleCompare(left: Atom, right: Atom, branchOpcode: Int) {
             val labelTrue = Label()
 
             // Push operands: left, then right
@@ -2440,7 +2432,7 @@ open class FunctionEmitter(
                     Predefined.COND_EQ -> {
                         val cmp = numericCompareType(left, right!!)
                         if (cmp == GroundedType.DOUBLE) {
-                            emitDoubleGt(left, right, Opcodes.IFEQ)
+                            emitDoubleCompare(left, right, Opcodes.IFEQ)
                         } else if (cmp == GroundedType.INT || cmp == GroundedType.BOOLEAN) {
                             emitIntComparison(left, right, Opcodes.IF_ICMPNE, cmp)
                         } else {
@@ -2487,7 +2479,7 @@ open class FunctionEmitter(
                     Predefined.COND_NEQ -> {
                         val cmp = numericCompareType(left, right!!)
                         if (cmp == GroundedType.DOUBLE) {
-                            emitDoubleGt(left, right, Opcodes.IFNE)
+                            emitDoubleCompare(left, right, Opcodes.IFNE)
                         } else if (cmp == GroundedType.INT || cmp == GroundedType.BOOLEAN) {
                             emitIntComparison(left, right, Opcodes.IF_ICMPEQ, cmp)
                         } else {
@@ -2510,7 +2502,7 @@ open class FunctionEmitter(
 
                     Predefined.COND_GT -> {
                         if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleGt(left, right, Opcodes.IFGT)
+                            emitDoubleCompare(left, right, Opcodes.IFGT)
                         } else {
                             emitIntComparison(left, right, Opcodes.IF_ICMPLE)
                         }
@@ -2518,7 +2510,7 @@ open class FunctionEmitter(
 
                     Predefined.COND_LT -> {
                         if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleGt(left, right, Opcodes.IFLT)
+                            emitDoubleCompare(left, right, Opcodes.IFLT)
                         } else {
                             emitIntComparison(left, right, Opcodes.IF_ICMPGE)
                         }
@@ -2526,7 +2518,7 @@ open class FunctionEmitter(
 
                     Predefined.COND_GE -> {
                         if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleGt(left, right, Opcodes.IFGE)
+                            emitDoubleCompare(left, right, Opcodes.IFGE)
                         } else {
                             emitIntComparison(left, right, Opcodes.IF_ICMPLT)
                         }
@@ -2534,7 +2526,7 @@ open class FunctionEmitter(
 
                     Predefined.COND_LE -> {
                         if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleGt(left, right, Opcodes.IFLE)
+                            emitDoubleCompare(left, right, Opcodes.IFLE)
                         } else {
                             emitIntComparison(left, right, Opcodes.IF_ICMPGT)
                         }
@@ -2956,12 +2948,10 @@ open class FunctionEmitter(
         emitAtom(mv, arguments[1], null, false)
         castIfNeeded(mv, arguments[1].type(), type)
         operation()
-        maxStack += 2
         for (i in 2..<arguments.size) {
             emitAtom(mv, arguments[i], null, false)
             castIfNeeded(mv, arguments[i].type(), type)
             operation()
-            maxStack++
         }
         if (doReturn) {
             boxPrimitiveForReferenceReturn(type)
