@@ -289,12 +289,12 @@ class Emitter(
         val valTmp = paramsWidth + 1
 
         // key = java.util.Arrays.asList(box(p0), box(p1), …)
-        pushInt(mv, params.size)
+        emitLoadInt(mv, params.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         var slot = 0
         params.forEachIndexed { i, t ->
             mv.visitInsn(Opcodes.DUP)
-            pushInt(mv, i)
+            emitLoadInt(mv, i)
             loadPrim(mv, t, slot)
             boxIfNeeded(mv, t)
             mv.visitInsn(Opcodes.AASTORE)
@@ -334,9 +334,6 @@ class Emitter(
     }
 
     private fun primWidth(t: GroundedType) = if (t == GroundedType.LONG || t == GroundedType.DOUBLE) 2 else 1
-
-    private fun pushInt(mv: MethodVisitor, v: Int) =
-        if (v in 0..5) mv.visitInsn(Opcodes.ICONST_0 + v) else mv.visitIntInsn(Opcodes.BIPUSH, v)
 
     private fun loadPrim(mv: MethodVisitor, t: GroundedType, slot: Int) = when (t) {
         GroundedType.INT, GroundedType.BOOLEAN -> mv.visitVarInsn(Opcodes.ILOAD, slot)

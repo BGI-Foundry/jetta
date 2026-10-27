@@ -3,6 +3,7 @@ package net.singularity.jetta.compiler.backend
 import net.singularity.jetta.compiler.frontend.ir.*
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.Type
 import org.objectweb.asm.commons.LocalVariablesSorter
 
 /** A type whose parameter slot physically holds a JVM primitive, so `ALOAD` cannot read it. */
@@ -235,40 +236,35 @@ fun unboxIfNeeded(mv: MethodVisitor, type: GroundedType?) {
     }
 }
 
+/** Boxes a JVM primitive of [type] on the stack with its wrapper's `valueOf`; a reference is left as is. */
+fun boxJvmPrimitive(mv: MethodVisitor, type: Type) {
+    val (owner, desc) = when (type.sort) {
+        Type.INT -> "java/lang/Integer" to "(I)Ljava/lang/Integer;"
+        Type.BOOLEAN -> "java/lang/Boolean" to "(Z)Ljava/lang/Boolean;"
+        Type.DOUBLE -> "java/lang/Double" to "(D)Ljava/lang/Double;"
+        Type.LONG -> "java/lang/Long" to "(J)Ljava/lang/Long;"
+        Type.FLOAT -> "java/lang/Float" to "(F)Ljava/lang/Float;"
+        Type.CHAR -> "java/lang/Character" to "(C)Ljava/lang/Character;"
+        Type.SHORT -> "java/lang/Short" to "(S)Ljava/lang/Short;"
+        Type.BYTE -> "java/lang/Byte" to "(B)Ljava/lang/Byte;"
+        else -> return
+    }
+    mv.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "valueOf", desc, false)
+}
+
+/** The JVM primitive a grounded value type compiles to, or null for a reference type. */
+fun Atom?.primitiveJvmType(): Type? = when (this) {
+    GroundedType.INT -> Type.INT_TYPE
+    GroundedType.LONG -> Type.LONG_TYPE
+    GroundedType.DOUBLE -> Type.DOUBLE_TYPE
+    GroundedType.BOOLEAN -> Type.BOOLEAN_TYPE
+    else -> null
+}
+
+/** Boxes a primitive of [type]; reference types are left as they are, any other type is a compiler bug. */
 fun boxIfNeeded(mv: MethodVisitor, type: GroundedType?) {
+    type.primitiveJvmType()?.let { return boxJvmPrimitive(mv, it) }
     when (type) {
-        GroundedType.INT -> mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "java/lang/Integer",
-            "valueOf",
-            "(I)Ljava/lang/Integer;",
-            false
-        )
-
-        GroundedType.LONG -> mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "java/lang/Long",
-            "valueOf",
-            "(J)Ljava/lang/Long;",
-            false
-        )
-
-        GroundedType.DOUBLE -> mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "java/lang/Double",
-            "valueOf",
-            "(D)Ljava/lang/Double;",
-            false
-        )
-
-        GroundedType.BOOLEAN -> mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "java/lang/Boolean",
-            "valueOf",
-            "(Z)Ljava/lang/Boolean;",
-            false
-        )
-
         GroundedType.STRING,
         GroundedType.ANY,
         GroundedType.NOTHING,
@@ -316,7 +312,7 @@ fun Lambda.capturedVariables(): List<Variable> {
     return result
 }
 
-fun emitLoadInt(mv: LocalVariablesSorter, value: Int) {
+fun emitLoadInt(mv: MethodVisitor, value: Int) {
     when (value) {
         0 -> mv.visitInsn(Opcodes.ICONST_0)
         1 -> mv.visitInsn(Opcodes.ICONST_1)

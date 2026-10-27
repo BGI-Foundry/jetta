@@ -1257,14 +1257,7 @@ class FunctionEmitter(
     }
 
     private fun emitBoxingIfNeeded(type: Atom) {
-        val (owner, name, desc) = when (type) {
-            GroundedType.INT -> Triple("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;")
-            GroundedType.BOOLEAN -> Triple("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;")
-            GroundedType.DOUBLE -> Triple("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;")
-            GroundedType.LONG -> Triple("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;")
-            else -> return
-        }
-        mv.visitMethodInsn(Opcodes.INVOKESTATIC, owner, name, desc, false)
+        boxJvmPrimitive(mv, type.primitiveJvmType() ?: return)
     }
 
     private fun emitCall(
@@ -1413,7 +1406,7 @@ class FunctionEmitter(
             emitLoadInt(index)
             argSlots.forEach { (slot, type) -> mv.visitVarInsn(type.getOpcode(Opcodes.ILOAD), slot) }
             mv.visitMethodInsn(Opcodes.INVOKESTATIC, owner.owner, owner.name, owner.descriptor, false)
-            boxJvmPrimitive(returnType)
+            boxJvmPrimitive(mv, returnType)
             mv.visitInsn(Opcodes.AASTORE)
         }
         mv.visitVarInsn(Opcodes.ALOAD, bag)
@@ -1427,20 +1420,6 @@ class FunctionEmitter(
     }
 
     /** Box the primitive on top of the stack by its JVM [type]; a reference is left alone. */
-    private fun boxJvmPrimitive(type: Type) {
-        val (owner, desc) = when (type.sort) {
-            Type.INT -> "java/lang/Integer" to "(I)Ljava/lang/Integer;"
-            Type.BOOLEAN -> "java/lang/Boolean" to "(Z)Ljava/lang/Boolean;"
-            Type.DOUBLE -> "java/lang/Double" to "(D)Ljava/lang/Double;"
-            Type.LONG -> "java/lang/Long" to "(J)Ljava/lang/Long;"
-            Type.FLOAT -> "java/lang/Float" to "(F)Ljava/lang/Float;"
-            Type.CHAR -> "java/lang/Character" to "(C)Ljava/lang/Character;"
-            Type.SHORT -> "java/lang/Short" to "(S)Ljava/lang/Short;"
-            Type.BYTE -> "java/lang/Byte" to "(B)Ljava/lang/Byte;"
-            else -> return
-        }
-        mv.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "valueOf", desc, false)
-    }
 
     /**
      * Packs [arguments] into a new `Object[]` left on the stack; [emitElement] pushes argument `i`
