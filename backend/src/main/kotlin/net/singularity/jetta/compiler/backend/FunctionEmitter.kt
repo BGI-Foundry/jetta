@@ -1529,16 +1529,47 @@ class FunctionEmitter(
     }
 
     /**
-     * Inline lambda application `((\\ params body) args)`, the shape every `let` desugars to:
-     * create the `JettaFunction` (indy), pack the args into an `Object[]`, call `apply`.
+     * Packs [arguments] into a new `Object[]` left on the stack; [emitElement] pushes argument `i`
+     * as a reference (by default the value, boxed if primitive).
      */
-    private fun emitInlineLambdaCall(mv: LocalVariablesSorter, lambda: Lambda, arguments: List<Atom>) {
-        emitAtom(mv, lambda, null, false)
+    private fun emitArgArray(
+        mv: LocalVariablesSorter,
+        arguments: List<Atom>,
+        emitElement: (Int, Atom) -> Unit = { _, arg ->
+            emitAtom(mv, arg, null, false)
+            boxIfNeeded(mv, arg.type as? GroundedType)
+        },
+    ) {
         emitLoadInt(arguments.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         arguments.forEachIndexed { i, arg ->
             mv.visitInsn(Opcodes.DUP)
             emitLoadInt(i)
+            emitElement(i, arg)
+            mv.visitInsn(Opcodes.AASTORE)
+        }
+    }
+
+    /**
+     * `JettaCallSite` dispatch of the head and `Object[]` arguments on the stack; the space name to
+     * query for `(= …)` rules is the static bootstrap argument.
+     */
+    private fun emitCallSiteDispatch(mv: LocalVariablesSorter) {
+        mv.visitInvokeDynamicInsn(
+            "apply",
+            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
+            CALL_SITE_BOOTSTRAP_HANDLE,
+            moduleSpaceName,
+        )
+    }
+
+    /**
+     * Inline lambda application `((\\ params body) args)`, the shape every `let` desugars to:
+     * create the `JettaFunction` (indy), pack the args into an `Object[]`, call `apply`.
+     */
+    private fun emitInlineLambdaCall(mv: LocalVariablesSorter, lambda: Lambda, arguments: List<Atom>) {
+        emitAtom(mv, lambda, null, false)
+        emitArgArray(mv, arguments) { i, arg ->
             val argType = arg.type as? GroundedType
             val paramType = lambda.params.getOrNull(i)?.type
             if ((paramType == GroundedType.ATOM || paramType == GroundedType.EXPRESSION) &&
@@ -1551,7 +1582,6 @@ class FunctionEmitter(
                 emitAtom(mv, arg, null, false)
                 boxIfNeeded(mv, argType)
             }
-            mv.visitInsn(Opcodes.AASTORE)
         }
         mv.visitMethodInsn(
             Opcodes.INVOKEINTERFACE,
@@ -1578,22 +1608,8 @@ class FunctionEmitter(
         } else {
             emitLoadVar(mv, variable, function.params)
         }
-        emitLoadInt(arguments.size)
-        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
-        arguments.forEachIndexed { i, arg ->
-            mv.visitInsn(Opcodes.DUP)
-            emitLoadInt(i)
-            emitAtom(mv, arg, null, false)
-            boxIfNeeded(mv, arg.type as? GroundedType)
-            mv.visitInsn(Opcodes.AASTORE)
-        }
-        mv.visitInvokeDynamicInsn(
-            "apply",
-            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
-            CALL_SITE_BOOTSTRAP_HANDLE,
-            // Static bootstrap arg: the space name to query for `(= …)` rules.
-            moduleSpaceName,
-        )
+        emitArgArray(mv, arguments)
+        emitCallSiteDispatch(mv)
     }
 
     /**
@@ -1617,22 +1633,8 @@ class FunctionEmitter(
         } else {
             emitQuote(mv, head, evalCalls = true)
         }
-        emitLoadInt(arguments.size)
-        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
-        arguments.forEachIndexed { i, arg ->
-            mv.visitInsn(Opcodes.DUP)
-            emitLoadInt(i)
-            emitAtom(mv, arg, null, false)
-            boxIfNeeded(mv, arg.type as? GroundedType)
-            mv.visitInsn(Opcodes.AASTORE)
-        }
-        mv.visitInvokeDynamicInsn(
-            "apply",
-            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
-            CALL_SITE_BOOTSTRAP_HANDLE,
-            // Static bootstrap arg: the space name to query for `(= …)` rules.
-            moduleSpaceName,
-        )
+        emitArgArray(mv, arguments)
+        emitCallSiteDispatch(mv)
     }
 
     /**
@@ -1649,15 +1651,7 @@ class FunctionEmitter(
         if (index < 0) throw IllegalArgumentException(variable.toString())
         val arrowType = variable.type as ArrowType
         // Pack the arguments once, into a local both arms read.
-        emitLoadInt(arguments.size)
-        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
-        arguments.forEachIndexed { i, arg ->
-            mv.visitInsn(Opcodes.DUP)
-            emitLoadInt(i)
-            emitAtom(mv, arg, null, false)
-            boxIfNeeded(mv, arg.type as? GroundedType)
-            mv.visitInsn(Opcodes.AASTORE)
-        }
+        emitArgArray(mv, arguments)
         val argsSlot = mv.newLocal(Type.getObjectType("[Ljava/lang/Object;"))
         mv.visitVarInsn(Opcodes.ASTORE, argsSlot)
 
@@ -1678,13 +1672,7 @@ class FunctionEmitter(
         mv.visitJumpInsn(Opcodes.GOTO, done)
         mv.visitLabel(dispatch)
         mv.visitVarInsn(Opcodes.ALOAD, argsSlot)
-        mv.visitInvokeDynamicInsn(
-            "apply",
-            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
-            CALL_SITE_BOOTSTRAP_HANDLE,
-            // Static bootstrap arg: the space name to query for `(= …)` rules.
-            moduleSpaceName,
-        )
+        emitCallSiteDispatch(mv)
         mv.visitLabel(done)
         val returnType = arrowType.types.last() as? GroundedType
         if (returnType != null) {
