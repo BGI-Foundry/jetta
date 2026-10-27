@@ -1356,7 +1356,7 @@ class FunctionRewriter(
     private fun containsBranchingForm(atom: Atom): Boolean {
         if (atom !is Expression || atom.atoms.isEmpty()) return false
         val head = atom.atoms[0]
-        if (head == PredefinedAtoms.QUOTE || (head as? Symbol)?.name == Predefined.QUOTE) return false
+        if (head.isAnyQuoteHead()) return false
         // The parser already makes `if` a `Special`; `unify`/`case` are still Symbols here.
         val name = (head as? Symbol)?.name ?: (head as? Special)?.value
         if ((name == Predefined.IF && atom.atoms.size == 4) ||
@@ -1373,9 +1373,7 @@ class FunctionRewriter(
     private fun isStructuralPattern(lhs: Atom): Boolean {
         if (lhs !is Expression) return false
         val head = lhs.atoms.firstOrNull()
-        val isQuote = head == PredefinedAtoms.QUOTE || (head as? Symbol)?.name == Predefined.QUOTE ||
-            (head as? Special)?.value == Predefined.QUOTE
-        return !(isQuote && lhs.atoms.size == 2 && lhs.atoms[1] is Variable)
+        return !(head.isAnyQuoteHead() && lhs.atoms.size == 2 && lhs.atoms[1] is Variable)
     }
 
     /** Variable names in [atom], in document order. */
@@ -1401,7 +1399,7 @@ class FunctionRewriter(
         if (atom !is Expression || atom.atoms.isEmpty()) return atom
         val head = atom.atoms[0]
         val name = (head as? Symbol)?.name
-        if (head == PredefinedAtoms.QUOTE || name == Predefined.QUOTE) return atom
+        if (head.isAnyQuoteHead()) return atom
         if (name == UNIFY_KEYWORD && atom.atoms.size == 5) return lowerUnify(atom, scope)
         if (name == CASE_KEYWORD && atom.atoms.size == 3) {
             desugarCase(atom)?.let { return lowerUnifyForms(it, scope) }
@@ -1518,7 +1516,7 @@ class FunctionRewriter(
         val func = expression.atoms[0]
         // Quoted data is never rewritten: it must reach a JIT `eval` exactly as written, which
         // re-runs this pipeline on it.
-        if (func == PredefinedAtoms.QUOTE) return expression
+        if (func.isQuoteHead()) return expression
         // A source `quote` holds its argument and keeps its wrapper (the reference's
         // `(: quote (-> Atom Atom))` + `(= (quote $atom) NotReducible)`): `(quote (+ 1 2))`
         // answers itself. So it becomes the internal quote of the whole term.
@@ -1604,7 +1602,7 @@ class FunctionRewriter(
 
     private fun unionSuperposeDeep(atom: Atom): Atom {
         if (atom !is Expression || atom.atoms.isEmpty()) return atom
-        if (atom.atoms[0] == PredefinedAtoms.QUOTE || (atom.atoms[0] as? Symbol)?.name == Predefined.QUOTE) return atom
+        if (atom.atoms[0].isAnyQuoteHead()) return atom
         val inner = atom.copy(atoms = atom.atoms.map { unionSuperposeDeep(it) })
         return if (isReducibleName(Predefined.SUPERPOSE_VALUE)) unionSuperpose(inner) ?: inner else inner
     }
@@ -1649,7 +1647,7 @@ class FunctionRewriter(
                     head == null -> a
                     // a function VALUE applied: its parameter types are not known here
                     head is Variable -> a
-                    head == PredefinedAtoms.QUOTE || headName == Predefined.QUOTE -> a
+                    head.isAnyQuoteHead() -> a
                     headName != null && (headName in PATTERN_BINDING_HEADS || headName.startsWith("match")) -> a
                     headName != null && headName !in patterns && isReducibleName(headName) -> a
                     // this file's function: a parameter it declares `Atom`/`Expression` takes the term

@@ -4,6 +4,7 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
+import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
@@ -40,9 +41,6 @@ object JettaCallSite {
      *  template may fork. A template is a written term, so both are far above anything real. */
     private const val MAX_TEMPLATE_DEPTH = 64
     private const val MAX_TEMPLATE_BRANCHES = 1024
-
-    /** `quote` — a data boundary the template walk does not enter. */
-    private const val QUOTE_HEAD = "quote"
 
     @JvmStatic
     fun dispatch(spaceName: String, head: Any?, args: Array<Any?>): Any? {
@@ -308,7 +306,7 @@ object JettaCallSite {
             return listOf(inner)
         }
         val head = inner.atoms[0]
-        if (opHeadName(head) == QUOTE_HEAD) return listOf(inner)
+        if (opHeadName(head) == Predefined.QUOTE) return listOf(inner)
         // `if` is lazy: only the chosen branch is reduced, or a recursive definition written as a
         // term would never terminate.
         if (opHeadName(head) == SPECIAL_IF && inner.atoms.size == 4) {

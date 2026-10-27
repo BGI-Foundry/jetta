@@ -50,7 +50,7 @@ class QuotePureSymbolicBodiesRewriter : Rewriter {
     private fun containsCall(atom: Atom): Boolean =
         when (atom) {
             is Lambda -> true
-            is Expression -> atom.atoms.isNotEmpty() && atom.atoms[0] != PredefinedAtoms.QUOTE && (
+            is Expression -> atom.atoms.isNotEmpty() && !atom.atoms[0].isQuoteHead() && (
                 atom.resolved != null || atom.atoms[0] is Special || atom.atoms[0] is Lambda ||
                     atom.atoms.any { containsCall(it) })
             else -> false

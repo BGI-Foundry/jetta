@@ -6,6 +6,7 @@ import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
+import net.singularity.jetta.compiler.frontend.ir.isAnyQuoteHead
 
 /**
  * Runtime support for MeTTa's non-determinism primitives `superpose` and `collapse`
@@ -59,11 +60,8 @@ object Convert {
     @JvmStatic
     fun __unquote(value: Any?): Atom {
         val a = (if (value is BoundAtom) value.atom else value) as Atom
-        return if (a is Expression && a.atoms.size == 2 && isQuoteHead(a.atoms[0])) a.atoms[1] else a
+        return if (a is Expression && a.atoms.size == 2 && a.atoms[0].isAnyQuoteHead()) a.atoms[1] else a
     }
-
-    private fun isQuoteHead(head: Atom): Boolean =
-        (head as? Symbol)?.name == "quote" || (head as? Special)?.value == "quote"
 
     /**
      * `unique` — a non-determinism barrier that drops duplicate results (structural equality),

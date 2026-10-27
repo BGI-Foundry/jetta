@@ -48,7 +48,7 @@ class LetRewriter : Rewriter {
 
         val head = expression.atoms[0]
         // quoted data is left as written — a `let` in it is a term, not a binding
-        if (expression.atoms.size == 2 && head == PredefinedAtoms.QUOTE) return expression
+        if (expression.isQuoteForm()) return expression
         // `(let* (($v1 e1) ($v2 e2) …) body)` desugars to right-nested `let`s,
         // `(let $v1 e1 (let $v2 e2 … body))`, so each binding sees the earlier ones.
         if (head is Symbol && head.name == LETSTAR_KEYWORD && expression.atoms.size == 3) {
@@ -86,7 +86,7 @@ class LetRewriter : Rewriter {
             // `(let (quote $v) VAL BODY)` binds `$v` to the content of VAL's quote
             // (VAL = `(quote X)` ⇒ `$v = X`). Lowered to Form 1 over the runtime `__unquote`
             // helper: `(let $v (__unquote VAL) BODY)`.
-            if (lhs is Expression && lhs.atoms.size == 2 && isQuoteHead(lhs.atoms[0]) &&
+            if (lhs is Expression && lhs.atoms.size == 2 && lhs.atoms[0].isAnyQuoteHead() &&
                 lhs.atoms[1] is Variable
             ) {
                 val v = lhs.atoms[1] as Variable
@@ -142,13 +142,10 @@ class LetRewriter : Rewriter {
      * term `(quote X)` itself — peel the compiler's layer so it is matched as written.
      */
     private fun sourceQuotePattern(lhs: Atom): Atom {
-        if (lhs !is Expression || lhs.atoms.size != 2 || lhs.atoms[0] != PredefinedAtoms.QUOTE) return lhs
+        if (!lhs.isQuoteForm()) return lhs
         val inner = lhs.atoms[1]
-        return if (inner is Expression && (inner.atoms.firstOrNull() as? Symbol)?.name == "quote") inner else lhs
+        return if (inner is Expression && (inner.atoms.firstOrNull() as? Symbol)?.name == Predefined.QUOTE) inner else lhs
     }
-
-    private fun isQuoteHead(head: Atom): Boolean =
-        (head as? Symbol)?.name == "quote" || (head as? Special)?.value == "quote"
 
     /** Variable names occurring in [pattern], in document order, deduplicated. */
     private fun collectPatternVars(pattern: Atom): List<String> {

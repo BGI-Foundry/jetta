@@ -7,6 +7,7 @@ import net.singularity.jetta.compiler.frontend.ir.FunctionDefinition
 import net.singularity.jetta.compiler.frontend.ir.Lambda
 import net.singularity.jetta.compiler.frontend.ir.Match
 import net.singularity.jetta.compiler.frontend.ir.PredefinedAtoms
+import net.singularity.jetta.compiler.frontend.ir.isQuoteHead
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.resolve.isMultivalued
 import net.singularity.jetta.compiler.frontend.resolve.isShadowedByRuntime
@@ -43,7 +44,7 @@ class MarkMultivaluedFunctionsRewriter(val functions: MutableMap<String, Functio
                 if (atom.atoms.isEmpty()) return false
                 // `quote` is inert data: its result is the single quoted atom. Mirrors the quote
                 // boundary in CanonicalFormRewriter's lift pass.
-                if (atom.atoms[0] == PredefinedAtoms.QUOTE) return false
+                if (atom.atoms[0].isQuoteHead()) return false
                 // Non-determinism barriers consume the whole bag of their arguments, so a
                 // multivalued call inside them does not make the caller multivalued.
                 if ((atom.atoms[0] as? Symbol)?.name in BARRIER_FUNCTIONS) return false

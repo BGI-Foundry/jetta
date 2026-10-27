@@ -654,7 +654,7 @@ class FunctionEmitter(
         }
         // The compiler's internal quote is never part of the program's term: nested in data it
         // stands for its content.
-        if (atom is Expression && atom.atoms.size == 2 && atom.atoms[0] == PredefinedAtoms.QUOTE) {
+        if (atom.isQuoteForm()) {
             emitQuoteTerm(mv, atom.atoms[1])
             return
         }
@@ -1761,10 +1761,7 @@ class FunctionEmitter(
      * data rather than being a pattern. A `quote` Symbol is the source-level constructor and stays
      * data, so a rule pattern `(quote $atom)` is an ordinary pattern.
      */
-    private fun isQuoteForm(atom: Atom): Boolean {
-        val head = (atom as? Expression)?.atoms?.firstOrNull() ?: return false
-        return (head as? Special)?.value == Predefined.QUOTE
-    }
+    private fun isQuoteForm(atom: Atom): Boolean = (atom as? Expression)?.atoms?.firstOrNull().isQuoteHead()
 
     /**
      * Whether [atom] is a template here: it mentions a variable that is neither a parameter nor a

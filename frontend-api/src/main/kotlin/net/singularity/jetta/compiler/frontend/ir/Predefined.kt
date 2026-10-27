@@ -1,5 +1,8 @@
 package net.singularity.jetta.compiler.frontend.ir
 
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.contract
+
 
 object Predefined {
     const val ANNOTATION = "@"
@@ -54,6 +57,19 @@ object PredefinedAtoms {
      */
     val SHADOWED_BY_RUNTIME = Symbol("shadowed-by-runtime")
     val QUOTE = Special(Predefined.QUOTE)
+}
+
+/** The compiler's internal quote head, a [Special]: a source `(quote X)` becomes one of these. */
+fun Atom?.isQuoteHead(): Boolean = this == PredefinedAtoms.QUOTE
+
+/** A quote head in either spelling: the internal [Special] or a `quote` [Symbol] still in source form. */
+fun Atom?.isAnyQuoteHead(): Boolean = this == PredefinedAtoms.QUOTE || (this as? Symbol)?.name == Predefined.QUOTE
+
+/** `(quote X)` under the internal quote head. */
+@OptIn(ExperimentalContracts::class)
+fun Atom?.isQuoteForm(): Boolean {
+    contract { returns(true) implies (this@isQuoteForm is Expression) }
+    return this is Expression && atoms.size == 2 && atoms[0] == PredefinedAtoms.QUOTE
 }
 
 /**

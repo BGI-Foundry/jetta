@@ -445,7 +445,7 @@ class CanonicalFormRewriter(
 
                 // `quote` is a boundary: its contents are inert data, so nothing inside is
                 // lifted. Same for `match` below, which owns its result scope.
-                if (atom.atoms[0] == PredefinedAtoms.QUOTE) return false
+                if (atom.atoms[0].isQuoteHead()) return false
 
                 when (val f = atom.atoms[0]) {
                     is Symbol -> {

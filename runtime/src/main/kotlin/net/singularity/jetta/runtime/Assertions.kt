@@ -4,8 +4,9 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
+import net.singularity.jetta.compiler.frontend.ir.isQuoteForm
 import net.singularity.jetta.compiler.frontend.ir.Predefined
-import net.singularity.jetta.compiler.frontend.ir.PredefinedAtoms
+import net.singularity.jetta.compiler.frontend.ir.isQuoteForm
 import net.singularity.jetta.compiler.frontend.ir.Variable
 
 object Assertions {
@@ -47,7 +48,7 @@ object Assertions {
         }
 
     private fun unquote(atom: Any?): Any? =
-        if (atom is Expression && atom.atoms.size == 2 && atom.atoms[0] == PredefinedAtoms.QUOTE) {
+        if (atom is Atom && atom.isQuoteForm()) {
             atom.atoms[1]
         } else {
             atom
@@ -66,7 +67,7 @@ object Assertions {
         if (expression.atoms.isEmpty()) return emptyList()
 
         val head = expression.atoms[0]
-        if (head == PredefinedAtoms.QUOTE && expression.atoms.size == 2) {
+        if (expression.isQuoteForm()) {
             return listOf(normalize(expression.atoms[1]))
         }
 

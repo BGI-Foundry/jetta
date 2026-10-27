@@ -57,9 +57,9 @@ class LowerAssertExpressionsRewriter : Rewriter {
         val expected = expression.atoms[2]
 
         val expectedQuoted =
-            expected is Expression && expected.atoms.firstOrNull() == PredefinedAtoms.QUOTE
+            expected is Expression && expected.atoms.firstOrNull().isQuoteHead()
         val actualAlreadyQuoted =
-            actual is Expression && actual.atoms.firstOrNull() == PredefinedAtoms.QUOTE
+            actual is Expression && actual.atoms.firstOrNull().isQuoteHead()
 
         if (!expectedQuoted || actualAlreadyQuoted) return expression
         if (actual !is Expression) return expression
@@ -86,7 +86,7 @@ class LowerAssertExpressionsRewriter : Rewriter {
         val expected = expression.atoms[2]
 
         val expectedAlreadyQuoted =
-            expected is Expression && expected.atoms.firstOrNull() == PredefinedAtoms.QUOTE
+            expected is Expression && expected.atoms.firstOrNull().isQuoteHead()
 
         if (expectedAlreadyQuoted) return expression
         if (expected !is Expression) return expression
