@@ -1877,6 +1877,12 @@ class FunctionEmitter(
                 ?.let { wrapValueOnStackInGrounded(it) }
         }
 
+        fun emitAtomEquals(left: Atom, right: Atom) {
+            pushComparisonOperandAsAtom(left)
+            pushComparisonOperandAsAtom(right)
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Object", "equals", "(Ljava/lang/Object;)Z", false)
+        }
+
         fun emitIntComparison(left: Atom, right: Atom, inverseOp: Int, elemType: GroundedType = GroundedType.INT) {
             pushComparisonOperand(left, elemType)
             pushComparisonOperand(right, elemType)
@@ -1907,7 +1913,6 @@ class FunctionEmitter(
             mv.visitInsn(Opcodes.ICONST_1)
             // Falls through to exit
         }
-
 
         when (expr) {
             is Expression -> {
@@ -1983,15 +1988,7 @@ class FunctionEmitter(
                                     false
                                 )
                             } else {
-                                pushComparisonOperandAsAtom(left)
-                                pushComparisonOperandAsAtom(right!!)
-                                mv.visitMethodInsn(
-                                    Opcodes.INVOKEVIRTUAL,
-                                    "java/lang/Object",
-                                    "equals",
-                                    "(Ljava/lang/Object;)Z",
-                                    false
-                                )
+                                emitAtomEquals(left, right)
                             }
                             // equals()/structuralMatch() returns boolean (0 or 1)
                         }
@@ -2005,15 +2002,7 @@ class FunctionEmitter(
                             emitIntComparison(left, right, Opcodes.IF_ICMPEQ, cmp)
                         } else {
                             // Reference types — use !Object.equals()
-                            pushComparisonOperandAsAtom(left)
-                            pushComparisonOperandAsAtom(right!!)
-                            mv.visitMethodInsn(
-                                Opcodes.INVOKEVIRTUAL,
-                                "java/lang/Object",
-                                "equals",
-                                "(Ljava/lang/Object;)Z",
-                                false
-                            )
+                            emitAtomEquals(left, right)
                             // Invert: 1 - equals_result
                             mv.visitInsn(Opcodes.ICONST_1)
                             mv.visitInsn(Opcodes.SWAP)
@@ -2021,35 +2010,12 @@ class FunctionEmitter(
                         }
                     }
 
-                    Predefined.COND_GT -> {
+                    Predefined.COND_GT, Predefined.COND_LT, Predefined.COND_GE, Predefined.COND_LE -> {
+                        val (doubleJump, intInverseJump) = ORDERING_JUMPS.getValue((op as Special).value)
                         if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleCompare(left, right, Opcodes.IFGT)
+                            emitDoubleCompare(left, right, doubleJump)
                         } else {
-                            emitIntComparison(left, right, Opcodes.IF_ICMPLE)
-                        }
-                    }
-
-                    Predefined.COND_LT -> {
-                        if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleCompare(left, right, Opcodes.IFLT)
-                        } else {
-                            emitIntComparison(left, right, Opcodes.IF_ICMPGE)
-                        }
-                    }
-
-                    Predefined.COND_GE -> {
-                        if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleCompare(left, right, Opcodes.IFGE)
-                        } else {
-                            emitIntComparison(left, right, Opcodes.IF_ICMPLT)
-                        }
-                    }
-
-                    Predefined.COND_LE -> {
-                        if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleCompare(left, right, Opcodes.IFLE)
-                        } else {
-                            emitIntComparison(left, right, Opcodes.IF_ICMPGT)
+                            emitIntComparison(left, right, intInverseJump)
                         }
                     }
 
@@ -2339,6 +2305,14 @@ class FunctionEmitter(
     }
 
     companion object {
+        /** Per ordering operator: the jump taken when a DOUBLE comparison holds, and when an INT one fails. */
+        private val ORDERING_JUMPS = mapOf(
+            Predefined.COND_GT to (Opcodes.IFGT to Opcodes.IF_ICMPLE),
+            Predefined.COND_LT to (Opcodes.IFLT to Opcodes.IF_ICMPGE),
+            Predefined.COND_GE to (Opcodes.IFGE to Opcodes.IF_ICMPLT),
+            Predefined.COND_LE to (Opcodes.IFLE to Opcodes.IF_ICMPGT),
+        )
+
         /** The `change-state!` builtin's runtime method name — the one type-checked state write. */
         private const val CHANGE_STATE = "change-state!"
     }
