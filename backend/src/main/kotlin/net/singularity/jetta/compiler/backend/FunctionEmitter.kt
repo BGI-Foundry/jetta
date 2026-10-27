@@ -201,19 +201,7 @@ class FunctionEmitter(
                     // unknown name resolves to an empty space.
                     atom.name.startsWith("&") -> mv.visitLdcInsn(atom.name)
                     else -> {
-                        mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Symbol::class.java))
-                        mv.visitInsn(Opcodes.DUP)
-                        mv.visitLdcInsn(atom.name)
-                        mv.visitInsn(Opcodes.ACONST_NULL)
-                        emitLoadInt(mv, 2)
-                        mv.visitInsn(Opcodes.ACONST_NULL)
-                        mv.visitMethodInsn(
-                            Opcodes.INVOKESPECIAL,
-                            Type.getInternalName(Symbol::class.java),
-                            "<init>",
-                            "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-                            false
-                        )
+                        emitNewNameAtom(mv, SYMBOL_INTERNAL_NAME, atom.name)
                     }
                 }
             }
@@ -221,19 +209,7 @@ class FunctionEmitter(
             // A bare operator in a data position, e.g. `+` in `(get-type +)`: materialize the
             // `Special` object, as `emitQuote` does.
             is Special -> {
-                mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Special::class.java))
-                mv.visitInsn(Opcodes.DUP)
-                mv.visitLdcInsn(atom.value)
-                mv.visitInsn(Opcodes.ACONST_NULL)
-                emitLoadInt(mv, 2)
-                mv.visitInsn(Opcodes.ACONST_NULL)
-                mv.visitMethodInsn(
-                    Opcodes.INVOKESPECIAL,
-                    Type.getInternalName(Special::class.java),
-                    "<init>",
-                    "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-                    false
-                )
+                emitNewNameAtom(mv, SPECIAL_INTERNAL_NAME, atom.value)
             }
 
             is ArrowType -> {
@@ -720,39 +696,15 @@ class FunctionEmitter(
                 )
             }
             is Symbol -> {
-                mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Symbol::class.java))
-                mv.visitInsn(Opcodes.DUP)
-                mv.visitLdcInsn(atom.name)
-                mv.visitInsn(Opcodes.ACONST_NULL)
-                emitLoadInt(2)
-                mv.visitInsn(Opcodes.ACONST_NULL)
-                mv.visitMethodInsn(
-                    Opcodes.INVOKESPECIAL,
-                    Type.getInternalName(Symbol::class.java),
-                    "<init>",
-                    "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-                    false
-                )
+                emitNewNameAtom(mv, SYMBOL_INTERNAL_NAME, atom.name)
             }
 
             is Special -> {
-                mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Special::class.java))
-                mv.visitInsn(Opcodes.DUP)
-                mv.visitLdcInsn(atom.value)
-                mv.visitInsn(Opcodes.ACONST_NULL)
-                emitLoadInt(2)
-                mv.visitInsn(Opcodes.ACONST_NULL)
-                mv.visitMethodInsn(
-                    Opcodes.INVOKESPECIAL,
-                    Type.getInternalName(Special::class.java),
-                    "<init>",
-                    "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-                    false
-                )
+                emitNewNameAtom(mv, SPECIAL_INTERNAL_NAME, atom.value)
             }
 
             is Grounded<*> -> {
-                mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Grounded::class.java))
+                mv.visitTypeInsn(Opcodes.NEW, GROUNDED_INTERNAL_NAME)
                 mv.visitInsn(Opcodes.DUP)
                 when (val value = atom.value) {
                     is Int -> {
@@ -804,16 +756,7 @@ class FunctionEmitter(
                     }
                     else -> TODO("Not implemented yet grounded quote for $value")
                 }
-                mv.visitInsn(Opcodes.ACONST_NULL)
-                emitLoadInt(2)
-                mv.visitInsn(Opcodes.ACONST_NULL)
-                mv.visitMethodInsn(
-                    Opcodes.INVOKESPECIAL,
-                    Type.getInternalName(Grounded::class.java),
-                    "<init>",
-                    "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-                    false
-                )
+                emitGroundedCtor(mv)
             }
 
             is Variable -> {
@@ -826,20 +769,10 @@ class FunctionEmitter(
                     // A primitive parameter captured into quoted data: load it by the param
                     // node's type (the in-quote occurrence is typed only Atom), box it and wrap
                     // it in a Grounded.
-                    mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Grounded::class.java))
-                    mv.visitInsn(Opcodes.DUP)
-                    emitLoadVar(mv, param, function.params)
-                    boxIfNeeded(mv, paramType)
-                    mv.visitInsn(Opcodes.ACONST_NULL)
-                    emitLoadInt(2)
-                    mv.visitInsn(Opcodes.ACONST_NULL)
-                    mv.visitMethodInsn(
-                        Opcodes.INVOKESPECIAL,
-                        Type.getInternalName(Grounded::class.java),
-                        "<init>",
-                        "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-                        false
-                    )
+                    emitNewGrounded(mv) {
+                        emitLoadVar(mv, param, function.params)
+                        boxIfNeeded(mv, paramType)
+                    }
                 } else {
                     // A parameter, or a fresh Variable for a free pattern variable.
                     emitLoadVar(mv, atom, function.params)
@@ -1271,20 +1204,10 @@ class FunctionEmitter(
      * reaching an Atom-typed parameter; same shape as the capture-into-quote path.
      */
     private fun emitGroundedValueArg(mv: LocalVariablesSorter, arg: Atom, type: GroundedType) {
-        mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Grounded::class.java))
-        mv.visitInsn(Opcodes.DUP)
-        emitAtom(mv, arg, null, false)
-        emitBoxingIfNeeded(type)
-        mv.visitInsn(Opcodes.ACONST_NULL)
-        emitLoadInt(mv, 2)
-        mv.visitInsn(Opcodes.ACONST_NULL)
-        mv.visitMethodInsn(
-            Opcodes.INVOKESPECIAL,
-            Type.getInternalName(Grounded::class.java),
-            "<init>",
-            "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-            false
-        )
+        emitNewGrounded(mv) {
+            emitAtom(mv, arg, null, false)
+            emitBoxingIfNeeded(type)
+        }
     }
 
     /**
@@ -1330,19 +1253,7 @@ class FunctionEmitter(
         emitBoxingIfNeeded(type)
         val tmp = mv.newLocal(Type.getObjectType("java/lang/Object"))
         mv.visitVarInsn(Opcodes.ASTORE, tmp)
-        mv.visitTypeInsn(Opcodes.NEW, Type.getInternalName(Grounded::class.java))
-        mv.visitInsn(Opcodes.DUP)
-        mv.visitVarInsn(Opcodes.ALOAD, tmp)
-        mv.visitInsn(Opcodes.ACONST_NULL)
-        emitLoadInt(mv, 2)
-        mv.visitInsn(Opcodes.ACONST_NULL)
-        mv.visitMethodInsn(
-            Opcodes.INVOKESPECIAL,
-            Type.getInternalName(Grounded::class.java),
-            "<init>",
-            "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-            false
-        )
+        emitNewGrounded(mv) { mv.visitVarInsn(Opcodes.ALOAD, tmp) }
     }
 
     private fun emitBoxingIfNeeded(type: Atom) {

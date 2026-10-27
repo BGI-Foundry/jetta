@@ -28,22 +28,10 @@ private fun loadPrimitiveSlotAsGrounded(mv: MethodVisitor, type: GroundedType, s
         GroundedType.DOUBLE -> Triple(Opcodes.DLOAD, "java/lang/Double", "(D)Ljava/lang/Double;")
         else -> throw IllegalArgumentException("not a primitive slot: $type")
     }
-    val grounded = "net/singularity/jetta/compiler/frontend/ir/Grounded"
-    mv.visitTypeInsn(Opcodes.NEW, grounded)
-    mv.visitInsn(Opcodes.DUP)
-    mv.visitVarInsn(loadOpcode, slot)
-    mv.visitMethodInsn(Opcodes.INVOKESTATIC, boxOwner, "valueOf", boxDescriptor, false)
-    mv.visitInsn(Opcodes.ACONST_NULL)
-    mv.visitInsn(Opcodes.ICONST_2)
-    mv.visitInsn(Opcodes.ACONST_NULL)
-    mv.visitMethodInsn(
-        Opcodes.INVOKESPECIAL,
-        grounded,
-        "<init>",
-        "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;" +
-            "ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-        false
-    )
+    emitNewGrounded(mv) {
+        mv.visitVarInsn(loadOpcode, slot)
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, boxOwner, "valueOf", boxDescriptor, false)
+    }
 }
 
 /**
@@ -362,3 +350,42 @@ fun emitNewVariable(mv: MethodVisitor, name: String) {
         false
     )
 }
+private const val NAME_ATOM_CTOR =
+    "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V"
+private const val GROUNDED_CTOR =
+    "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V"
+
+/**
+ * Finishes `new Owner(value)` with the value on the stack, through Kotlin's synthetic
+ * default-argument constructor: `position` defaults (mask 2, then the marker). Tied to the
+ * frontend-api constructors — a change to their parameter lists must change this.
+ */
+private fun emitDefaultPositionCtor(mv: MethodVisitor, owner: String, descriptor: String) {
+    mv.visitInsn(Opcodes.ACONST_NULL)
+    mv.visitInsn(Opcodes.ICONST_2)
+    mv.visitInsn(Opcodes.ACONST_NULL)
+    mv.visitMethodInsn(Opcodes.INVOKESPECIAL, owner, "<init>", descriptor, false)
+}
+
+/** `new Symbol(name)` or `new Special(name)`, by [owner]. */
+fun emitNewNameAtom(mv: MethodVisitor, owner: String, name: String) {
+    mv.visitTypeInsn(Opcodes.NEW, owner)
+    mv.visitInsn(Opcodes.DUP)
+    mv.visitLdcInsn(name)
+    emitDefaultPositionCtor(mv, owner, NAME_ATOM_CTOR)
+}
+
+/** `new Grounded(value)`, where [pushValue] pushes the value as a reference. */
+inline fun emitNewGrounded(mv: MethodVisitor, pushValue: () -> Unit) {
+    mv.visitTypeInsn(Opcodes.NEW, GROUNDED_INTERNAL_NAME)
+    mv.visitInsn(Opcodes.DUP)
+    pushValue()
+    emitGroundedCtor(mv)
+}
+
+@PublishedApi
+internal fun emitGroundedCtor(mv: MethodVisitor) = emitDefaultPositionCtor(mv, GROUNDED_INTERNAL_NAME, GROUNDED_CTOR)
+
+const val GROUNDED_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Grounded"
+const val SYMBOL_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Symbol"
+const val SPECIAL_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Special"
