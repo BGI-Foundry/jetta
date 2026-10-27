@@ -2,6 +2,8 @@ package net.singularity.jetta.runtime
 
 import net.singularity.jetta.compiler.frontend.ir.ArrowType
 import net.singularity.jetta.compiler.frontend.ir.Atom
+import net.singularity.jetta.compiler.frontend.ir.collectVariableNamesInto
+import net.singularity.jetta.compiler.frontend.ir.variableNames
 import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
@@ -795,9 +797,7 @@ open class JettaProgram {
         @JvmStatic
         fun letMatch(pattern: Atom, value: Any?, body: JettaFunction): List<Atom> {
             val pat = if (pattern is BoundAtom) pattern.atom else pattern
-            val varNames = LinkedHashSet<String>()
-            collectVarNames(pat, varNames)
-            val vars = varNames.toList()
+            val vars = pat.variableNames().toList()
 
             val results: List<Any?> = when (val v = if (value is BoundAtom) value.atom else value) {
                 is List<*> -> v
@@ -868,7 +868,7 @@ open class JettaProgram {
         @JvmStatic
         fun sealed(ignore: Atom, atom: Atom): Atom {
             val keep = HashSet<String>()
-            collectVarNames(if (ignore is BoundAtom) ignore.atom else ignore, keep)
+            (if (ignore is BoundAtom) ignore.atom else ignore).collectVariableNamesInto(keep)
             val renamed = HashMap<String, Variable>()
             fun go(a: Atom): Atom = when (a) {
                 is Variable ->
@@ -1005,14 +1005,6 @@ open class JettaProgram {
         }
 
         /** Collect the variable names in [a] in document order (deduplicated by [out]'s type). */
-        private fun collectVarNames(a: Atom, out: MutableSet<String>) {
-            when (a) {
-                is Variable -> out.add(a.name)
-                is Expression -> a.atoms.forEach { collectVarNames(it, out) }
-                else -> {}
-            }
-        }
-
         /**
          * Truthiness of a reduced condition value used where a boolean is required — a
          * predicate call or nested `if` in a condition position (`(if (is-var $x) …)`).

@@ -254,14 +254,6 @@ class FunctionRewriter(
         fun contains(name: String): Boolean = changeVariables.containsKey(name)
     }
 
-    private fun collectVariableNames(atom: Atom, acc: MutableSet<String>) {
-        when (atom) {
-            is Variable -> acc.add(atom.name)
-            is Expression -> atom.atoms.forEach { collectVariableNames(it, acc) }
-            else -> {}
-        }
-    }
-
     private fun substitute(
         pattern: Pattern,
         branchIndex: Int,
@@ -286,7 +278,7 @@ class FunctionRewriter(
         // free `$y`. Pattern variables keep their names: they are the call interface, bindings
         // a caller passes in and reads back (`$x` in `(deduce (… $x))`).
         val bodyVars = mutableSetOf<String>()
-        collectVariableNames(pattern.value, bodyVars)
+        pattern.value.collectVariableNamesInto(bodyVars)
         bodyVars.forEach { name ->
             if (!changeVariables.contains(name)) {
                 changeVariables[name] = "${name}__c$branchIndex"
@@ -479,7 +471,7 @@ class FunctionRewriter(
         onUse: (Variable, Boolean) -> Atom,
     ): Atom {
         fun walk(a: Atom, res: Boolean): Atom = walkMetaUses(a, res, atomResult, held, onOpaque, onUse)
-        fun asTerm(a: Atom): Atom { varNamesIn(a).forEach { onOpaque(it) }; return a }
+        fun asTerm(a: Atom): Atom { a.variableNames().forEach { onOpaque(it) }; return a }
         return when (atom) {
             is Variable -> onUse(atom, resultPos && atomResult)
             is Expression -> {
@@ -610,7 +602,7 @@ class FunctionRewriter(
             // so `let`/`let*` are still literal here.
             if (head is Symbol && head.name == "let" && atom.atoms.size == 4) {
                 walk(atom.atoms[2], bound)
-                walk(atom.atoms[3], bound + collectVariableNames(atom.atoms[1]))
+                walk(atom.atoms[3], bound + atom.atoms[1].variableNames())
                 return
             }
             if (head is Symbol && head.name == "let*" && atom.atoms.size == 3) {
@@ -618,7 +610,7 @@ class FunctionRewriter(
                 (atom.atoms[1] as? Expression)?.atoms?.forEach { pair ->
                     if (pair is Expression && pair.atoms.size == 2) {
                         walk(pair.atoms[1], b)
-                        b = b + collectVariableNames(pair.atoms[0])
+                        b = b + pair.atoms[0].variableNames()
                     }
                 }
                 walk(atom.atoms[2], b)
@@ -626,7 +618,7 @@ class FunctionRewriter(
             }
             (head as? Symbol)?.let { h ->
                 val argsHaveFreeVar = atom.atoms.drop(1).any { arg ->
-                    collectVariableNames(arg).any { it !in bound }
+                    arg.variableNames().any { it !in bound }
                 }
                 if (argsHaveFreeVar) relational.add(h.name)
             }
@@ -641,7 +633,7 @@ class FunctionRewriter(
             patterns.forEach { (name, list) ->
                 list.forEach { p ->
                     val bound =
-                        if (name in relational) emptySet() else collectVariableNames(p.pattern)
+                        if (name in relational) emptySet() else p.pattern.variableNames()
                     walk(p.value, bound)
                 }
             }
@@ -891,8 +883,8 @@ class FunctionRewriter(
         if (isMatchCall(template)) {
             val innerMatch = template as Expression
             val outerPattern = expression.atoms[2]
-            val shared = collectVariableNames(outerPattern)
-                .intersect(collectVariableNames(innerMatch))
+            val shared = outerPattern.variableNames()
+                .intersect(innerMatch.variableNames())
 
             if (shared.size == 1) {
                 val sharedVar = Variable(shared.first())
@@ -926,8 +918,8 @@ class FunctionRewriter(
             if (nestedCalls.size == 1) {
                 val call = nestedCalls[0]
                 val callName = (call.atoms[0] as? Symbol)?.name
-                val matchVars = collectVariableNames(expression.atoms[2])
-                val callVars = collectVariableNames(call).intersect(matchVars)
+                val matchVars = expression.atoms[2].variableNames()
+                val callVars = call.variableNames().intersect(matchVars)
                 // Only a multivalued call is lifted: map?/flat-map? need it to return a List.
                 if (callName != null && callVars.size == 1 && isMultivaluedFunction(callName)) {
                     val driveVar = Variable(callVars.first())
@@ -968,9 +960,9 @@ class FunctionRewriter(
         // (`isFunctionCall` reads `patterns`); system-call templates keep the lambda path.
         if (template is Expression) {
             val nestedCalls = collectNestedFunctionCalls(template)
-            val matchVars = collectVariableNames(expression.atoms[2])
+            val matchVars = expression.atoms[2].variableNames()
             val dependsOnMatchVars = nestedCalls.any { call ->
-                collectVariableNames(call).any { it in matchVars }
+                call.variableNames().any { it in matchVars }
             }
             if (dependsOnMatchVars) {
                 return expression.copy(
@@ -1152,19 +1144,6 @@ class FunctionRewriter(
         return head is Symbol && head.name == "match"
     }
 
-    private fun collectVariableNames(atom: Atom): Set<String> {
-        val result = mutableSetOf<String>()
-        fun walk(a: Atom) {
-            when (a) {
-                is Variable -> result.add(a.name)
-                is Expression -> a.atoms.forEach(::walk)
-                else -> {}
-            }
-        }
-        walk(atom)
-        return result
-    }
-
     /**
      * Fallback lowering of `(case S ((P1 B1) (P2 B2) …))` for forms [desugarCase] declines (a
      * malformed clause list). Desugars to a `let` binding the scrutinee over a right-nested `if`
@@ -1224,7 +1203,7 @@ class FunctionRewriter(
         val elseBranch = expression.atoms[4]
         // [alsoBound]: variables the unification binds although neither side NAMES them here —
         // the free variables of a pattern-`let`'s value, which reaches `unify` as `$__letValue`.
-        val bound = (varNamesIn(a) + varNamesIn(b) + alsoBound).distinct().filter { it !in scope }
+        val bound = (a.variableNames() + b.variableNames() + alsoBound).distinct().filter { it !in scope }
         val inner = scope + bound
         val params = Expression(bound.map { Variable(it) }, position = expression.position)
         return Expression(
@@ -1339,7 +1318,7 @@ class FunctionRewriter(
      */
     private fun evaluateTemplateOverBindings(expression: Expression, scope: Set<String>): Atom {
         val position = expression.position
-        val names = varNamesIn(expression.atoms[2]).filter { it !in scope }
+        val names = expression.atoms[2].variableNames().filter { it !in scope }
         fun tuple() = Expression(names.map { Variable(it, position = position) }, position = position)
         return Expression(
             listOf(
@@ -1377,19 +1356,6 @@ class FunctionRewriter(
     }
 
     /** Variable names in [atom], in document order. */
-    private fun varNamesIn(atom: Atom): List<String> {
-        val out = mutableListOf<String>()
-        fun go(a: Atom) {
-            when (a) {
-                is Variable -> out.add(a.name)
-                is Expression -> a.atoms.forEach(::go)
-                else -> {}
-            }
-        }
-        go(atom)
-        return out.distinct()
-    }
-
     /**
      * Rewrite every `unify` form in [atom] with [scope] carrying the variable names bound around
      * it. Binder forms (`let`, `let*`, `chain`, a lambda, and `unify`'s own then-branch) extend
@@ -1416,7 +1382,7 @@ class FunctionRewriter(
             // A variable free in the value is bound by the unification to the pattern's subterm,
             // which may be a computation (`$z` bound to an `if`); the reference evaluates it after
             // substitution, so it is forced where its value is used.
-            val valueFree = varNamesIn(atom.atoms[2]).distinct().filter { it !in scope && it != LET_VALUE_VARIABLE }
+            val valueFree = atom.atoms[2].variableNames().distinct().filter { it !in scope && it != LET_VALUE_VARIABLE }
             val body = if (valueFree.isEmpty() || !isReducibleName(Predefined.FORCE)) atom.atoms[3]
             else walkMetaUses(atom.atoms[3], true, false, emptyMap()) { v, isTerm ->
                 if (!isTerm && v.name in valueFree) Expression(Symbol(Predefined.FORCE), v) else v
@@ -1443,7 +1409,7 @@ class FunctionRewriter(
                     head,
                     atom.atoms[1],
                     lowerUnifyForms(atom.atoms[2], scope),
-                    lowerUnifyForms(atom.atoms[3], scope + varNamesIn(atom.atoms[1])),
+                    lowerUnifyForms(atom.atoms[3], scope + atom.atoms[1].variableNames()),
                 )
             )
         }
@@ -1458,7 +1424,7 @@ class FunctionRewriter(
                     head,
                     lowerUnifyForms(atom.atoms[1], scope),
                     atom.atoms[2],
-                    lowerUnifyForms(atom.atoms[3], scope + varNamesIn(atom.atoms[2])),
+                    lowerUnifyForms(atom.atoms[3], scope + atom.atoms[2].variableNames()),
                 )
             )
         }
@@ -1470,7 +1436,7 @@ class FunctionRewriter(
                     head,
                     lowerUnifyForms(atom.atoms[1], scope),
                     atom.atoms[2],
-                    lowerUnifyForms(atom.atoms[3], scope + varNamesIn(atom.atoms[2])),
+                    lowerUnifyForms(atom.atoms[3], scope + atom.atoms[2].variableNames()),
                 )
             )
         }
@@ -1493,7 +1459,7 @@ class FunctionRewriter(
                 atoms = listOf(
                     head,
                     atom.atoms[1],
-                    lowerUnifyForms(atom.atoms[2], scope + varNamesIn(atom.atoms[1])),
+                    lowerUnifyForms(atom.atoms[2], scope + atom.atoms[1].variableNames()),
                 )
             )
         }
@@ -1710,7 +1676,7 @@ class FunctionRewriter(
                     // `unify` is lowered in its own top-down pass first: it is the one form whose
                     // rewrite depends on which variables are already in scope, and the clause head
                     // is what seeds that scope. See [lowerUnify].
-                    val body = lowerUnifyForms(expression.atoms[2], varNamesIn(pattern).toSet())
+                    val body = lowerUnifyForms(expression.atoms[2], pattern.variableNames().toSet())
                     list.add(Pattern(pattern, rewriteAtom(body), ordinal, raw = expression.atoms[2]))
                 }
                 // Every `(= lhs rhs)` is also a space fact ("rules live as space atoms"), so

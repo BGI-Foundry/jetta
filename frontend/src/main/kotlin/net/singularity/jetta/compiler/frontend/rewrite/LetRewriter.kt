@@ -110,7 +110,7 @@ class LetRewriter : Rewriter {
             // unification also binds — `$c` in `(let ($a $b 3) (1 2 $c) ($a $b $c))` — stays free
             // in BODY; closing it would need the parameter names passed as data, as `unify` does.
             if (lhs is Expression) {
-                val vars = collectPatternVars(lhs)
+                val vars = lhs.variableNames()
                 // A ground pattern lowers too: `(let (a b) $x $x)` runs the body (a lambda of no
                 // parameters) once per result of VAL that unifies with `(a b)`.
                 run {
@@ -148,19 +148,6 @@ class LetRewriter : Rewriter {
     }
 
     /** Variable names occurring in [pattern], in document order, deduplicated. */
-    private fun collectPatternVars(pattern: Atom): List<String> {
-        val out = LinkedHashSet<String>()
-        fun go(a: Atom) {
-            when (a) {
-                is Variable -> out.add(a.name)
-                is Expression -> a.atoms.forEach(::go)
-                else -> {}
-            }
-        }
-        go(pattern)
-        return out.toList()
-    }
-
     companion object {
         const val LET_KEYWORD = "let"
         const val LETSTAR_KEYWORD = "let*"
