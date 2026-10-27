@@ -311,11 +311,12 @@ class FunctionEmitter(
 
                                     else -> emitQuote(mv, atom)
                                 }
-                            } else emitArithmetics(mv, func, arguments, atom.type as GroundedType, doReturn)
+                            } else emitArithmetics(mv, func.value, arguments, atom.type as GroundedType, doReturn)
 
-                        Predefined.DIVIDE -> emitDivide(mv, arguments, doReturn)
-                        Predefined.DIV -> emitDiv(mv, arguments, doReturn)
-                        Predefined.MOD -> emitMod(mv, arguments, doReturn)
+                        // `/` is always floating-point; `div` and `mod` always integer.
+                        Predefined.DIVIDE -> emitArithmetics(mv, func.value, arguments, GroundedType.DOUBLE, doReturn)
+                        Predefined.DIV, Predefined.MOD ->
+                            emitArithmetics(mv, func.value, arguments, GroundedType.INT, doReturn)
 
                         Predefined.IF -> emitIf(mv, arguments, exit, doReturn)
                         Predefined.RUN_SEQ -> {
@@ -2129,54 +2130,6 @@ class FunctionEmitter(
         TODO("castIfNeeded $type -> $requiredType")
     }
 
-    private fun emitDivide(
-        mv: LocalVariablesSorter,
-        arguments: List<Atom>,
-        doReturn: Boolean
-    ) {
-        emitAtom(mv, arguments[0], null, false)
-        castIfNeeded(mv, arguments[0].type(), GroundedType.DOUBLE)
-        emitAtom(mv, arguments[1], null, false)
-        castIfNeeded(mv, arguments[1].type(), GroundedType.DOUBLE)
-        mv.visitInsn(Opcodes.DDIV)
-        if (doReturn) {
-            boxPrimitiveForReferenceReturn(GroundedType.DOUBLE)
-            emitReturn(mv)
-        }
-    }
-
-    private fun emitDiv(
-        mv: LocalVariablesSorter,
-        arguments: List<Atom>,
-        doReturn: Boolean
-    ) {
-        emitAtom(mv, arguments[0], null, false)
-        castIfNeeded(mv, arguments[0].type(), GroundedType.INT)
-        emitAtom(mv, arguments[1], null, false)
-        castIfNeeded(mv, arguments[1].type(), GroundedType.INT)
-        mv.visitInsn(Opcodes.IDIV)
-        if (doReturn) {
-            boxPrimitiveForReferenceReturn(GroundedType.INT)
-            emitReturn(mv)
-        }
-    }
-
-    private fun emitMod(
-        mv: LocalVariablesSorter,
-        arguments: List<Atom>,
-        doReturn: Boolean
-    ) {
-        emitAtom(mv, arguments[0], null, false)
-        castIfNeeded(mv, arguments[0].type(), GroundedType.INT)
-        emitAtom(mv, arguments[1], null, false)
-        castIfNeeded(mv, arguments[1].type(), GroundedType.INT)
-        mv.visitInsn(Opcodes.IREM)
-        if (doReturn) {
-            boxPrimitiveForReferenceReturn(GroundedType.INT)
-            emitReturn(mv)
-        }
-    }
-
     /**
      * For grounded arithmetic with a `String` operand, the `(Error <atom> (BadArgType <pos> Number
      * String))` to emit in its place (`pos` 1-based), else null. Mirrors the resolver's
@@ -2330,50 +2283,46 @@ class FunctionEmitter(
         mv.visitLabel(join)
     }
 
+    /**
+     * A grounded arithmetic operator over [arguments], each cast to [type] and folded left to right:
+     * `(+ a b c)` is `(a + b) + c`.
+     */
     private fun emitArithmetics(
         mv: LocalVariablesSorter,
-        op: Atom,
+        op: String,
         arguments: List<Atom>,
         type: GroundedType,
         doReturn: Boolean
     ) {
-        fun operation() {
-            when ((op as? Special)?.value) {
-                Predefined.PLUS -> when (type) {
-                    GroundedType.INT -> mv.visitInsn(Opcodes.IADD)
-                    GroundedType.DOUBLE -> mv.visitInsn(Opcodes.DADD)
-                    else -> TODO()
-                }
-
-                Predefined.TIMES -> when (type) {
-                    GroundedType.INT -> mv.visitInsn(Opcodes.IMUL)
-                    GroundedType.DOUBLE -> mv.visitInsn(Opcodes.DMUL)
-                    else -> TODO()
-                }
-
-                Predefined.MINUS -> when (type) {
-                    GroundedType.INT -> mv.visitInsn(Opcodes.ISUB)
-                    GroundedType.DOUBLE -> mv.visitInsn(Opcodes.DSUB)
-                    else -> TODO()
-                }
-
-                else -> TODO("Not implemented $op")
-            }
-        }
-        emitAtom(mv, arguments[0], null, false)
-        castIfNeeded(mv, arguments[0].type(), type)
-        emitAtom(mv, arguments[1], null, false)
-        castIfNeeded(mv, arguments[1].type(), type)
-        operation()
-        for (i in 2..<arguments.size) {
-            emitAtom(mv, arguments[i], null, false)
-            castIfNeeded(mv, arguments[i].type(), type)
-            operation()
+        val opcode = arithmeticOpcode(op, type)
+        arguments.forEachIndexed { i, arg ->
+            emitAtom(mv, arg, null, false)
+            castIfNeeded(mv, arg.type(), type)
+            if (i > 0) mv.visitInsn(opcode)
         }
         if (doReturn) {
             boxPrimitiveForReferenceReturn(type)
             emitReturn(mv)
         }
+    }
+
+    private fun arithmeticOpcode(op: String, type: GroundedType): Int = when (type) {
+        GroundedType.INT -> when (op) {
+            Predefined.PLUS -> Opcodes.IADD
+            Predefined.MINUS -> Opcodes.ISUB
+            Predefined.TIMES -> Opcodes.IMUL
+            Predefined.DIV -> Opcodes.IDIV
+            Predefined.MOD -> Opcodes.IREM
+            else -> TODO("Not implemented $op over $type")
+        }
+        GroundedType.DOUBLE -> when (op) {
+            Predefined.PLUS -> Opcodes.DADD
+            Predefined.MINUS -> Opcodes.DSUB
+            Predefined.TIMES -> Opcodes.DMUL
+            Predefined.DIVIDE -> Opcodes.DDIV
+            else -> TODO("Not implemented $op over $type")
+        }
+        else -> TODO("Not implemented $op over $type")
     }
 
     /**
