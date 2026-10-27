@@ -15,8 +15,8 @@ import kotlin.io.path.exists
  * Serializes and deserializes a [SpaceImpl] to/from the v2 directory layout
  * (`<name>.jtsf` + `<name>.indices/` + `<name>.manifest.json`).
  *
- * The manifest is always v2 since Track 2E. Strategy-specific extension data
- * (DeepCopy's loadModules, future Alias's aliases) is supplied by the caller.
+ * The manifest is v2. Strategy-specific extension data (DeepCopy's loadModules, Alias's
+ * aliases) is supplied by the caller.
  */
 object SpaceDirectorySerializer {
 
@@ -25,8 +25,8 @@ object SpaceDirectorySerializer {
 
     /**
      * Save [space] under [programName], wrapping a v2 manifest with the supplied
-     * [manifestExtension] and [strategyKind]. Default values match the legacy single-
-     * module test harness: a deep-copy artefact with no transitively-loaded modules.
+     * [manifestExtension] and [strategyKind]. Defaults: a deep-copy artefact with no
+     * transitively loaded modules.
      */
     fun save(
         space: SpaceImpl,

@@ -57,15 +57,11 @@ object PredefinedAtoms {
 }
 
 /**
- * True when this expression applies a grounded operator to a number of operands it cannot take.
- * Almost always a PARTIAL APPLICATION on its way to a higher-order function — `(mymap (== 1) …)`
- * passes `==` with one operand, to be completed later by variable-head dispatch.
+ * True when this expression applies a grounded operator to a number of operands it cannot take —
+ * usually a partial application passed to a higher-order function, like `(mymap (== 1) …)`.
  *
- * Such a form is DATA. Every place that reacts to a grounded operator — the resolver's `Special`
- * branches, `CanonicalFormRewriter`'s `if` handling, codegen's operator dispatch — immediately
- * destructures a fixed shape, so each has to agree on when the shape is absent; that is why this
- * lives beside [Predefined] rather than in any one pass. Operators not listed are variadic and
- * have no shape to check (`seq`, `run-seq!`, `map?`, `quote`, the annotation heads).
+ * Such a form is DATA. The resolver, `CanonicalFormRewriter` and codegen all destructure operator
+ * shapes, so they share this one test. Operators not listed are variadic.
  */
 fun Expression.isMisappliedSpecial(): Boolean {
     val op = (atoms.firstOrNull() as? Special)?.value ?: return false

@@ -16,7 +16,7 @@ data class IndexMetadata(
 
 /**
  * Pointer the runtime uses to bring a transitively-imported module's space into the
- * registry alongside the entry program's space (Track 2E DeepCopy).
+ * registry alongside the entry program's space.
  */
 data class ModuleLoad(
     val spaceId: String,
@@ -25,8 +25,8 @@ data class ModuleLoad(
 
 /**
  * Strategy-specific manifest payload. Each [StorageStrategy] supplies one of these.
- * DeepCopy carries the list of transitively-imported modules to load at init time.
- * Alias (Track 2F) will carry token aliases for Import-As.
+ * DeepCopy carries the list of transitively-imported modules to load at init time;
+ * Alias carries token aliases for Import-As.
  */
 sealed interface ManifestExtension {
     data class DeepCopy(val loadModules: List<ModuleLoad>) : ManifestExtension
@@ -34,7 +34,7 @@ sealed interface ManifestExtension {
 }
 
 /**
- * Manifest format v2 — written by `Compiler` after Track 2E and read by `JettaProgram.init`.
+ * Manifest format v2 — written by `Compiler` and read by `JettaProgram.init`.
  *
  * - [spaceId] is the *module name* the registry keys this space under (i.e. the value
  *   that ends up wrapped in `SpaceId.FromModule`). It must be portable across machines.
@@ -45,7 +45,7 @@ sealed interface ManifestExtension {
  * - [extension] carries strategy-specific data (e.g. DeepCopy's loadModules list).
  * - [atomCount] / [contentHash] are the space fingerprint (see `SpaceDigest`), also baked
  *   into the compiled program; `JettaProgram.init` compares the two to detect a
- *   wrong/stale/absent artifact pair. Default 0/"" keeps older manifests loadable.
+ *   wrong/stale/absent artifact pair. Defaults 0/"" let a manifest without a fingerprint load.
  */
 data class ManifestV2(
     val version: Int = 2,
@@ -60,7 +60,6 @@ data class ManifestV2(
 )
 
 /**
- * Thrown when the on-disk manifest is from a previous artefact format. Track 2E breaks
- * compatibility with v1; users must recompile.
+ * Thrown when the on-disk manifest is from an older artefact format (v1); recompile.
  */
 class IncompatibleManifestException(message: String) : RuntimeException(message)

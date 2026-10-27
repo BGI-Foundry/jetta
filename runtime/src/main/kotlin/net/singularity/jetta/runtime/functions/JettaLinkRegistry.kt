@@ -11,22 +11,14 @@ import kotlin.io.path.exists
 import kotlin.io.path.readText
 
 /**
- * The runtime half of P1 variable-head dispatch: a `name → compiled-method` linker table
- * for a COMPILED (AOT) JeTTa binary. Loaded from the first four columns of `<program>.jctx` — the
- * module interface, whose remaining columns serve the compiler — by `JettaProgram.init`,
- * it lets [JettaCallSite.dispatch] resolve `($f x)` — where `$f` is a Symbol naming a user
- * function — by LINKING against that function's already-loaded compiled JVM method, instead
- * of leaving the application inert (the AOT binary has no `JitEnv`, so it cannot JIT-compile
- * the application the way the REPL does).
+ * A `name → compiled-method` linker table for variable-head dispatch in a compiled program.
+ * Loaded by `JettaProgram.init` from the first four columns of `<program>.jctx` (the remaining
+ * columns serve the compiler), it lets [JettaCallSite.dispatch] resolve `($f x)`, with `$f` naming
+ * a user function, by linking against that function's compiled method. Grounded operators are
+ * seeded too ([GroundedOps]).
  *
- * Each entry holds a [MethodHandle] found via `findStatic` on the owning class, plus the
- * function's declared JVM parameter/return types so [invoke] can bridge JeTTa's boxed
- * `Atom`/`Grounded` call-site values to the method's actual primitive/`Atom` parameters and
- * box the result back to an `Atom`.
- *
- * This is the correctness step. The speed step (P2) replaces the per-call registry lookup
- * with a polymorphic-inline-cache `MutableCallSite`; this table stays the source of truth it
- * relinks against.
+ * Each entry holds a [MethodHandle] plus the declared JVM parameter/return types, so [invoke] can
+ * bridge boxed `Atom`/`Grounded` call-site values to the method's parameters and box the result.
  */
 object JettaLinkRegistry {
 
@@ -51,8 +43,7 @@ object JettaLinkRegistry {
      * Load `<programName>.jctx` from [dataDir] and resolve every entry against [loader].
      * Missing file → no-op (a program with no linkable functions, or run without artifacts).
      * A single entry that fails to resolve (class not on the classpath, method absent) is
-     * skipped rather than aborting the whole load — the worst case is that one dynamic
-     * application falls back to rule reduction, exactly as before P1.
+     * skipped rather than aborting the whole load; that application falls back to rule reduction.
      */
     fun load(dataDir: Path, programName: String, loader: ClassLoader) {
         reset()
@@ -63,10 +54,8 @@ object JettaLinkRegistry {
         file.readText().lineSequence().forEach { line ->
             if (line.isBlank()) return@forEach
             val parts = line.split('\t')
-            // At least the four linking columns. A `.jctx` also carries the compile-time interface
-            // (declared type, `Atom`-parameter flavours) in later columns, which nothing here needs
-            // — accepting extra columns rather than requiring exactly four is what lets the artifact
-            // grow for the compiler without breaking an older runtime.
+            // At least the four linking columns; later columns carry the compile-time interface and
+            // are ignored, so the artifact can grow without breaking an older runtime.
             if (parts.size < 4) return@forEach
             val (name, owner, descriptor, multivalued) = parts
             try {

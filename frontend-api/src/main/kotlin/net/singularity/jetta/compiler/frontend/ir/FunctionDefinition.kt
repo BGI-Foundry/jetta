@@ -8,13 +8,10 @@ data class FunctionDefinition(
     val annotations: MutableList<Atom> = mutableListOf(),
     override val position: SourcePosition? = null,
     /**
-     * Indices of parameters the source declares LITERALLY as the meta-type `Atom` — the hyperon
-     * annotation that suppresses reduction of the argument, so a call site passes the term rather
-     * than its value. It cannot be read back off [arrowType]: `FunctionRewriter.asType()` erases
-     * every type it does not know (`Number`, `Nat`, a user type) to `Atom` as well, and reducing IS
-     * right for those. So the fact has to travel from the DECLARATION, which is what this records;
-     * `Context` hands it to the callee's `JvmMethod.templateAtomParams`, whose doc explains why a
-     * user function's argument is held only when it is a template rather than unconditionally.
+     * Indices of parameters the source declares literally as the meta-type `Atom`. It cannot be
+     * read back off [arrowType]: `FunctionRewriter.asType()` also erases unknown types (`Number`,
+     * `Nat`, user types) to `Atom`, and those must be reduced. `Context` passes this on as the
+     * callee's `JvmMethod.templateAtomParams`.
      */
     val declaredAtomParams: Set<Int> = emptySet(),
     /**

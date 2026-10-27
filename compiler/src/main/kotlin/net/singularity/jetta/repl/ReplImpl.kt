@@ -52,20 +52,16 @@ class ReplImpl(runtime: JettaRuntime = DefaultRuntime(), logLevel: LogLevel = Lo
         result.forEach(classLoader::add)
         val main = result.find { it.className == filename }!!
         val clazz = classLoader.loadClass(main.className)
-        // Expose the live resolved environment to JIT-eval for the duration of this run:
-        // `(eval '(expr))` executed inside __main forks `context` to resolve user
-        // functions and links against their compiled classes in `classLoader`. Cleared
-        // afterwards so it can't leak into a later, unrelated run.
+        // Expose the live environment to JIT-eval for this run only, so `eval` can resolve and
+        // link user functions; cleared afterwards.
         JitEnvRegistry.install(JitEnv(context, classLoader, context.getSpace()))
         try {
             val method = clazz.getMethod(FunctionRewriter.MAIN)
             return EvalResult(method.invoke(null), messages, true)
         } catch (_: NoSuchMethodException) {
         } catch (e: InvocationTargetException) {
-            // A top-level `(Error …)` ends the program it appears in, and here that program is
-            // one REPL line: the error IS this line's result, exactly as the reference REPL
-            // prints it, and the next line is still accepted. Anything else keeps propagating
-            // wrapped, as it did before this arm existed.
+            // A top-level `(Error …)` ends only this REPL line: it is the line's result, as the
+            // reference REPL prints it. Anything else propagates.
             val error = (e.targetException as? MettaError) ?: throw e
             return EvalResult(error.error, messages, true)
         } finally {

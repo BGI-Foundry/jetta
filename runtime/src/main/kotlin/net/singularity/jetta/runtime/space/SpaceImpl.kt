@@ -18,19 +18,13 @@ internal class DelegateQuery(val space: SpaceImpl, val indexer: IndexerImpl)
 class SpaceImpl : Space {
     private val store = mutableListOf<Expression>()
     // Spaces this one reads THROUGH — what `import!` records instead of copying a module in.
-    // Each keeps its own store, trie and indexers, so a query fans out and every space answers
-    // from its own index; nothing is duplicated and nothing has to be kept in sync.
+    // Each keeps its own store, trie and indexers; a query fans out and each answers from its own index.
     private val delegates = mutableListOf<SpaceImpl>()
-    // Keyed by [PatternKey], NOT the pattern Expression: `Variable` has no structural equals
-    // (identity only), so a `Map<Expression, _>` would MISS on every pattern containing a
-    // variable — e.g. `(Implication $a (Evaluation (mortal p0)))` never matched a
-    // structurally-identical earlier pattern, rebuilding its index on every query. PatternKey
-    // makes structurally-equal patterns share one index via a cached structural hash — no
-    // per-lookup string is built (which profiled at ~12% of a backchain query).
+    // Keyed by [PatternKey], not the pattern Expression: `Variable` equality is identity-only, so
+    // structurally equal patterns with variables would never share an index otherwise.
     private val indexers = mutableMapOf<PatternKey, IndexerImpl>()
-    // One structural index over the whole store, maintained incrementally. Turns a lazy
-    // pattern's candidate retrieval from an O(store) scan into an O(query) trie walk — the
-    // difference between backward chaining costing O(store) per query and staying flat.
+    // Structural index over the whole store, maintained incrementally: candidate retrieval for a
+    // lazily indexed pattern is an O(query) trie walk instead of an O(store) scan.
     private val disc = DiscriminationTrie()
     private val logger = Logger.getLogger(SpaceImpl::class.java)
 
@@ -42,12 +36,10 @@ class SpaceImpl : Space {
     var enablePerCallBindings: Boolean = true
 
     /**
-     * How many of [store]'s atoms are the program's STATIC facts — the ones the ordered-top-level
-     * watermark ranks — or -1 until the first watermark is set. Everything past it was added at
-     * run time (`add-atom`), and is visible from the moment it is added, whatever the watermark:
-     * the watermark hides facts written BELOW the running `!`-form, not facts a run has created.
-     * Before this, an atom added by a run that precedes some static fact sat at a store index at
-     * or past the watermark and was hidden from the very next `match`.
+     * How many of [store]'s atoms are the program's static facts (the ones the ordered-top-level
+     * watermark ranks), or -1 until the first watermark is set. Atoms past it were added at run
+     * time (`add-atom`) and are visible regardless of the watermark: the watermark hides facts
+     * written below the running `!`-form, not facts a run has created.
      */
     private var staticCount = -1
 
@@ -65,27 +57,21 @@ class SpaceImpl : Space {
         if (wm < 0) store.toList() else store.filterIndexed { i, _ -> isVisible(i, wm) }
 
     override fun add(expression: Expression) {
-        // A plan says which spaces can answer a pattern; adding an atom to a space that is read
-        // through can make it answer one it could not before. Only a delegated space invalidates,
-        // so a program adding to its OWN space (the common `add-atom` loop) costs nothing.
+        // A new atom in a space that is read through can let it answer a pattern its readers'
+        // cached plans ruled out. Only a delegated space invalidates; adding to one's own is free.
         if (delegatedTo) delegationEpoch++
         val storeIndex = store.size
         store.add(expression)
         disc.insert(expression, storeIndex)
-        // Keep every already-built index live: fold the new atom into each cached indexer
-        // incrementally (O(cached patterns), no store rescan) instead of invalidating. This
-        // is what makes a `match` immediately after an `add-atom` observe the new fact — for
-        // both lazily-built and pre-compiled (.jtsi) indexers, which all live in `indexers`.
+        // Fold the new atom into every cached indexer (lazy and pre-compiled alike) instead of
+        // invalidating, so a `match` right after an `add-atom` sees it without a store rescan.
         indexers.values.forEach { it.indexOne(this, expression, storeIndex) }
     }
 
     /**
-     * Remove the first structurally-equal stored atom. Removal shifts every later store
-     * position, invalidating the store-index references baked into the packed indexers, so
-     * the cached indexers are rebuilt against the compacted store. `remove-atom` is far
-     * rarer than `add-atom` (and seldom in a hot loop), so a rebuild here is an acceptable
-     * trade for keeping `add` incremental. Structural equality (Expression.equals compares
-     * atoms, ignoring id/type) matches the freshly-parsed atom against the stored one.
+     * Remove the first structurally equal stored atom (Expression.equals ignores id/type).
+     * Removal shifts every later store position, so the trie and the packed indexers, which
+     * reference store positions, are rebuilt; `remove-atom` is rare enough for that.
      */
     override fun remove(expression: Expression): Boolean {
         val idx = store.indexOfFirst { it == expression }
@@ -93,9 +79,6 @@ class SpaceImpl : Space {
         if (delegatedTo) delegationEpoch++
         store.removeAt(idx)
         if (idx < staticCount) staticCount--
-        // Removal shifts every later store index, so both the structural trie and the
-        // packed indexers (whose PackedBindings reference store positions) must be rebuilt
-        // against the compacted store. `remove-atom` is rare and off the hot path.
         disc.clear()
         store.forEachIndexed { i, atom -> disc.insert(atom, i) }
         indexers.values.forEach { it.index(this, it.pattern) }
@@ -105,9 +88,8 @@ class SpaceImpl : Space {
     override fun getAtoms(): List<Expression> {
         val read = delegateClosure()
         if (read.isEmpty()) return store.toList()
-        // Own atoms FIRST, then what is read through: `:`-declaration lookup takes the first fact
-        // for a subject, so a program's own declaration keeps overriding its library's — the order
-        // copying produced too, since a module's own facts load at init and an `import!` ran after.
+        // Own atoms first: `:`-declaration lookup takes the first fact for a subject, so a
+        // program's own declaration overrides its library's.
         val out = ArrayList<Expression>(store.size + read.sumOf { it.store.size })
         out.addAll(store)
         read.forEach { out.addAll(it.store) }
@@ -121,18 +103,16 @@ class SpaceImpl : Space {
         if (space === this || delegates.any { it === space }) return
         delegates.add(space)
         space.delegatedTo = true
-        // Any space delegating (transitively) to this one now reads more, so every cached
-        // closure in the JVM is stale — one counter is simpler than tracking the back-edges,
-        // and delegation happens once per import, never in a loop.
+        // Every space delegating (transitively) to this one now reads more; one global counter
+        // invalidates all cached closures instead of tracking back-edges.
         delegationEpoch++
     }
 
     /**
      * Every space reachable through [delegates], transitively, without this one.
      *
-     * Identity-deduplicated, so the diamond A→B,C→D reads D once, and cycle-safe, so A→B→A
-     * terminates. Cached against [delegationEpoch]; the common case — a module, or a program
-     * before its first `import!` — has no delegates at all and never allocates.
+     * Identity-deduplicated (a diamond A→B,C→D reads D once) and cycle-safe. Cached against
+     * [delegationEpoch]; a space with no delegates never allocates.
      */
     private fun delegateClosure(): List<SpaceImpl> {
         if (delegates.isEmpty()) return emptyList()
@@ -180,10 +160,7 @@ class SpaceImpl : Space {
     ): List<Atom> {
         // No save/restore here — bindings must be visible to the caller after match returns
 
-        // Conjunction pattern `(, p1 p2 ... pn)` — match each sub-pattern, with
-        // shared query variables forced to agree. `,` is a regular Symbol
-        // (not a Special); the conjunction semantics live in this operator,
-        // not at the AST/parser level. See matchConjunction for the algorithm.
+        // Conjunction pattern `(, p1 p2 ... pn)`: `,` is a plain Symbol; its semantics live here.
         if (isConjunction(src)) {
             return matchConjunction(src, dst)
         }
@@ -192,9 +169,8 @@ class SpaceImpl : Space {
         val own = matchWith(indexer, src, dst, JettaProgram.currentWatermark())
         if (delegates.isEmpty()) return own
 
-        // An imported module is NOT subject to this program's watermark. The watermark says which
-        // of THIS space's facts are declared above the running `!`-form; a module's facts became
-        // visible when its `import!` executed, which is already a point in that same run order.
+        // Delegated spaces ignore this program's watermark: a module's facts became visible when
+        // its `import!` ran, which already is a point in the run order.
         var out: ArrayList<Atom>? = null
         for (q in delegateQueries(indexer, src)) {
             if (q.indexer.isEmptyIndex()) continue
@@ -210,17 +186,14 @@ class SpaceImpl : Space {
         indexers.getOrPut(PatternKey(src)) { IndexerImpl(src).also { it.index(this, src) } }
 
     /**
-     * The delegated spaces' indexes for this pattern, resolved once and cached ON the pattern's
-     * own index ([IndexerImpl.delegateQueries]) — a query that reads through an `import!` must not
-     * pay a second map lookup for the privilege. Rebuilt when [delegationEpoch] moves.
+     * The delegated spaces' indexes for this pattern, cached on the pattern's own index
+     * ([IndexerImpl.delegateQueries]) and rebuilt when [delegationEpoch] moves.
      */
     private fun delegateQueries(indexer: IndexerImpl, src: Expression): List<DelegateQuery> {
         if (indexer.delegateEpoch != delegationEpoch) {
-            // A delegate with no structurally compatible atom is dropped from the plan instead of
-            // being given an index: a search that asks a new pattern every iteration would
-            // otherwise build — and leave behind — an empty index in the library for each one.
-            // The trie walk that decides this is paid once per pattern, not per query, and it
-            // cannot answer "no" wrongly: a space's index is built from exactly these candidates.
+            // A delegate with no trie candidate is dropped rather than given an (empty) index, so
+            // a search over ever-new patterns leaves no garbage indexes in the library. Safe: an
+            // index is built from exactly these candidates.
             indexer.delegateQueries = delegateClosure().mapNotNull { d ->
                 if (d.candidateIndices(src).isEmpty()) null else DelegateQuery(d, d.indexerFor(src))
             }
@@ -231,28 +204,22 @@ class SpaceImpl : Space {
 
     /** [match] against one space's own index, at the given watermark (-1 = see everything). */
     private fun matchWith(indexer: IndexerImpl, src: Expression, dst: Atom, wm: Int): List<Atom> {
-        // Get packed index
         val packedIndex = indexer.getPackedIndex()
 
         logger.trace { "|match| pattern=$src template=$dst matches=${packedIndex.size()}" }
 
         val size = packedIndex.size()
 
-        // Ordered-top-level visibility (step 2): when a run watermark is active (>= 0), a match
-        // sourced from a fact declared at/after the running `!`-form (storeIndex >= wm) is
-        // invisible — so BOTH reflective `match &self …` AND the `reduceOrInert` reduction fallback
-        // (which looks up `(= (f args) $r)` in the space) observe only rules/facts declared above
-        // the run. wm < 0 (the common case, including the hot backchain query, which runs after all
-        // facts -> -1) falls through to the UNCHANGED fast paths below — zero cost on the hot path.
-        // Passed in by [match]: a space read through an `import!` is queried with -1.
+        // Ordered top-level visibility: with a watermark active (wm >= 0), a match sourced from a
+        // fact declared at/after the running `!`-form is invisible, both to `match &self …` and to
+        // the reduction fallback's `(= (f args) $r)` lookup. wm < 0 takes the fast paths below.
         if (wm >= 0) {
             val out = ArrayList<Atom>(size)
             for (matchIndex in 0 until size) {
                 val m = packedIndex.getMatch(matchIndex)
-                // A match comes from ONE stored fact, so every binding shares its storeIndex. A
-                // match that binds nothing (a ground pattern, or one whose variables all sit under
-                // a store variable) carries no storeIndex and cannot be filtered here — a known
-                // gap, but never a reduction `(= …)` lookup (which always binds a result var).
+                // A match comes from one stored fact, so all its bindings share a storeIndex. A
+                // match that binds nothing carries none and is not filtered (a known gap; a `(= …)`
+                // lookup always binds its result variable).
                 val storeIndex = m.storeIndexOrNull()
                 if (storeIndex >= 0 && !isVisible(storeIndex, wm)) continue
                 val bindings = packedIndex.resolveToAtoms(matchIndex, this)
@@ -269,23 +236,11 @@ class SpaceImpl : Space {
             return out
         }
 
-        // Foliation-elision fast path (single result). A BoundAtom exists only to give
-        // each of SEVERAL non-deterministic branches its own binding snapshot to reinstall
-        // in a child frame during map?/flat-map?. With exactly one result there is no other
-        // branch to isolate from: writeBindingsToVariables already writes this result's
-        // bindings into the current (caller's) frame, and resolveBinding/resolveDeep search
-        // the whole stack, so any downstream stage sees them without a wrapper (and
-        // materialize() resolves the plain atom against that frame immediately). This skips
-        // a HashMap alloc + collectBindings walk + BoundAtom per single-result query — the
-        // dominant per-call cost in deep backward chaining, where nearly every `match &self`
-        // yields 0 or 1 rows. Zero results already allocate nothing (empty map below).
+        // Single result: no BoundAtom. Foliation only isolates SEVERAL branches from each other;
+        // with one, writing its bindings into the caller's frame is enough, since lookups search
+        // the whole stack. Most `match &self` calls in backward chaining yield 0 or 1 rows.
         if (enablePerCallBindings && size == 1) {
-            // Atom-valued resolve: extract store atoms directly, with NO SAtom round-trip.
-            // The old path went store-Atom -> SAtom (extractAtom) -> Atom (twice, in
-            // substituteVariables + writeBindingsToVariables), a full recursive tree copy
-            // each way per bound variable. `toAtom` profiled at ~13% of a deep-chain query.
-            // Store IR atoms are immutable value objects, so sharing the reference is safe
-            // (substituteVariables already reuses the dst leaf for unbound vars).
+            // Store atoms are immutable, so bindings share them directly (no SAtom round-trip).
             val bindings = packedIndex.resolveToAtoms(0, this)
             val result = substituteVariablesA(dst, bindings)
             val spaceVarSubs = packedIndex.getSpaceVarSubstitutions(0)
@@ -296,11 +251,8 @@ class SpaceImpl : Space {
         }
 
         return (0 until size).map { matchIndex ->
-            // Atom-valued resolve (see the size==1 fast path): the returned map is keyed by
-            // exactly this pattern's variable names (schema == VariableSchema.fromPattern),
-            // so it doubles as the BoundAtom foliation snapshot — no separate collectBindings
-            // walk and no SAtom round-trip. Fresh per branch, so sharing it with the snapshot
-            // is safe (BoundAtom bindings are read-only downstream).
+            // The map is keyed by exactly this pattern's variables and is fresh per branch, so it
+            // doubles as the BoundAtom snapshot (read-only downstream).
             val bindings = packedIndex.resolveToAtoms(matchIndex, this)
             val result = substituteVariablesA(dst, bindings)
             val spaceVarSubs = packedIndex.getSpaceVarSubstitutions(matchIndex)
@@ -318,7 +270,6 @@ class SpaceImpl : Space {
     /**
      * Write each of the pattern's bound variables up into the current Matcher frame, so the
      * caller observes bindings produced by this match (upward propagation — see Matcher.pop).
-     * Atom-valued: the map holds raw store atoms, so there is no SAtom.toAtom() per binding.
      */
     private fun writeBindingsToVariablesA(pattern: Atom, bindings: Map<String, Atom>) {
         when (pattern) {
@@ -371,9 +322,8 @@ class SpaceImpl : Space {
     }
 
     /**
-     * Like [extractAtom] but returns the raw store [Atom] with NO SAtom conversion. The
-     * returned reference points into the immutable store IR; callers must treat it as
-     * read-only (they do — it's only embedded into rendered results or set as a binding).
+     * Like [extractAtom] but returns the raw store [Atom], no SAtom conversion. The reference
+     * points into the store; callers must treat it as read-only.
      */
     internal fun extractAtomRaw(packed: PackedBinding): Atom {
         var current: Atom = store[packed.storeIndex]
@@ -426,62 +376,16 @@ class SpaceImpl : Space {
     // Conjunction matching: `(, p1 p2 ... pn)` patterns
     // ---------------------------------------------------------------------
     //
-    // The conjunction operator inside a `match` pattern means: find variable
-    // assignments that satisfy every sub-pattern p1..pn simultaneously, with
-    // shared variables forced to agree.
+    // Find assignments satisfying every sub-pattern, with shared variables agreeing.
+    // Join by substitution: bindings accumulated from p1..p(i-1) are substituted into pi
+    // before its indexer runs (if p1 binds $x=Sam, p2 is matched with `Sam` in place of $x),
+    // so agreement is enforced by specializing the pattern rather than by post-filtering
+    // a cartesian product. `partial` holds one binding map per surviving branch.
     //
-    // ALGORITHM: join-by-substitution.
-    //
-    // Naive approach: match each pi independently against the store, take the
-    // cartesian product, filter rows where shared variables disagree. Correct
-    // but the per-pattern indexers walk the whole store regardless of what
-    // earlier patterns already constrained. With N sub-patterns this is
-    // wasteful — most rows of the product get filtered out.
-    //
-    // Our approach: accumulate query-variable bindings as we go, and BAKE THEM
-    // INTO THE NEXT SUB-PATTERN BEFORE running its indexer. Suppose p1 binds
-    // $x=Sam. Then in p2 every occurrence of $x is literally replaced with the
-    // symbol `Sam` before matching, so p2's indexer only returns store facts
-    // that agree on $x=Sam. The shared-variable agreement becomes a partial
-    // evaluation of the next pattern, not a post-filter — same architecture
-    // pattern as the rest of JeTTa (partial eval with runtime fallback).
-    //
-    // STATE: `partial` is a list of "branches" — each branch is a Map<String,
-    // Atom> covering every query variable seen in p1..p_{i-1}. We start with
-    // a single empty branch (vacuous truth) and grow/prune at each step.
-    //
-    // SUBSTITUTION RULE (substituteConcreteBindings): substitute a query
-    // variable in the next pattern only when its bound value is CONCRETE
-    // (not itself a Variable). Why: a binding can be a Variable atom when an
-    // earlier pattern unified a query var against a stored variable (no
-    // concrete value to bind to). Substituting that stored-variable name into
-    // the next pattern would inject a fresh symbolic name that the next
-    // indexer would treat as a query variable, potentially clashing with
-    // other vars. Leaving the query var as-is lets the next indexer re-bind
-    // it freely, possibly to a concrete from a different stored fact.
-    //
-    // MERGE RULE (mergeBindings): for each query var in both branches:
-    //   - prefer concrete over Variable (concrete wins);
-    //   - two Variables → keep the existing one (both symbolic-free);
-    //   - two equal concretes → no-op;
-    //   - two unequal concretes → conflict, drop this combination.
-    // The substitution rule above makes concrete-vs-concrete conflict
-    // UNREACHABLE in practice — once a query var has a concrete value it gets
-    // substituted out of the next pattern, so the next match can't produce a
-    // different concrete for it. The check is defensive against future changes
-    // to the substitution rule.
-    //
-    // dst RENDERING: after the join loop, each surviving branch's bindings are
-    // applied to `dst` using applyBindingMap (the same shape as
-    // substituteVariables in the single-pattern path). When per-call binding
-    // foliation is on, we wrap each result in BoundAtom and also push the
-    // bindings up via Matcher.setBinding — mirroring the upward-propagation
-    // contract of the single-pattern path (see Matcher.pop in CLAUDE.md).
-    //
-    // NESTED CONJUNCTIONS: `matchOneAsBindings` checks for `(, ...)` patterns
-    // and recurses through joinConjunctionBranches, so `(, (, a b) c)` works
-    // transparently. Nested conjunctions are degenerate (could be flattened
-    // by a rewriter) but the runtime handles them anyway.
+    // Only CONCRETE (non-Variable) bindings are substituted: a binding to a stored variable
+    // would inject a name the next indexer treats as a query variable. Hence a
+    // concrete-vs-concrete conflict in mergeBindings cannot arise; that check is defensive.
+    // Nested conjunctions recurse through matchOneAsBindings.
 
     private fun isConjunction(src: Expression): Boolean {
         val head = src.atoms.firstOrNull() ?: return false
@@ -489,13 +393,10 @@ class SpaceImpl : Space {
     }
 
     private fun matchConjunction(src: Expression, dst: Atom): List<Atom> {
-        // Drop the leading `,` symbol — only the sub-patterns participate in the join.
         val branches = joinConjunctionBranches(src.atoms.drop(1))
 
         return branches.map { b ->
-            // Mirror the single-pattern path: render dst with the branch's bindings,
-            // optionally wrap in BoundAtom carrying the binding snapshot, and propagate
-            // bindings up through Matcher so caller scopes can observe them.
+            // As in the single-pattern path: render dst, foliate, and propagate bindings upward.
             val rendered = applyBindingMap(dst, b)
             if (enablePerCallBindings) {
                 b.forEach { (name, atom) -> Matcher.setBinding(name, atom) }
@@ -508,22 +409,16 @@ class SpaceImpl : Space {
     }
 
     /**
-     * Core join loop, shared between `matchConjunction` and the nested-conjunction
-     * case in `matchOneAsBindings`. Returns the list of binding-map branches that
-     * survive after sequentially constraining on each sub-pattern. See the comment
-     * block above the conjunction section for the full algorithm description.
+     * Join loop shared by [matchConjunction] and nested conjunctions in [matchOneAsBindings]:
+     * the binding-map branches that survive constraining on each sub-pattern in turn.
      */
     private fun joinConjunctionBranches(subPatterns: List<Atom>): List<Map<String, Atom>> {
-        // Seed: one empty branch. The first sub-pattern's matches will replace
-        // this with the initial real binding set; no special-casing for "first
-        // iteration" is needed.
+        // Seed: one empty branch.
         var partial: List<Map<String, Atom>> = listOf(emptyMap())
 
         for (sub in subPatterns) {
             if (sub !is Expression) {
-                // Non-Expression conjunct is ill-formed (e.g. a bare Variable
-                // under `,`). Nothing meaningful to match against the store —
-                // skip it but log so we notice if it ever shows up.
+                // Ill-formed conjunct (e.g. a bare Variable under `,`): skip it.
                 logger.warn { "|matchConjunction| skipping non-Expression sub-pattern: $sub" }
                 continue
             }
@@ -531,25 +426,17 @@ class SpaceImpl : Space {
             val next = mutableListOf<Map<String, Atom>>()
 
             for (b in partial) {
-                // Specialize this sub-pattern with the concrete bindings from b.
-                // This is where shared-variable agreement gets enforced — by the
-                // time the indexer runs, `sub`'s variables that already have a
-                // concrete value are gone, replaced by literal atoms.
+                // Shared-variable agreement: substitute b's concrete values into the sub-pattern.
                 val specialized = substituteConcreteBindings(sub, b) as? Expression
                     ?: continue  // defensive: substituteConcreteBindings on Expression always yields Expression
 
                 for (m in matchOneAsBindings(specialized)) {
-                    // Combine the prior bindings b with this match's bindings m.
-                    // Cannot conflict on concrete values given the substitution
-                    // invariant; ?: continue is defensive.
                     val merged = mergeBindings(b, m) ?: continue
                     next.add(merged)
                 }
             }
 
             partial = next
-            // Short-circuit: if any sub-pattern wipes out every branch, no later
-            // sub-pattern can resurrect them — bail out early.
             if (partial.isEmpty()) break
         }
 
@@ -557,17 +444,8 @@ class SpaceImpl : Space {
     }
 
     /**
-     * Run the indexer pipeline against a single pattern, but return the raw
-     * query-variable bindings for each match instead of a rendered dst. Used
-     * by the conjunction join loop to get per-branch bindings before deciding
-     * how to combine them.
-     *
-     * Reuses the cached `indexers` map — patterns recurring across calls
-     * (which is common for conjunction sub-patterns once specialized) reuse
-     * the same packed index.
-     *
-     * Nested conjunction: if `pattern` is itself a `(, ...)`, recurse through
-     * the join loop. This lets `(, (, a b) c)` work without flattening.
+     * Match a single pattern and return each match's query-variable bindings instead of a
+     * rendered dst. A nested `(, ...)` recurses through the join loop.
      */
     private fun matchOneAsBindings(pattern: Expression): List<Map<String, Atom>> {
         if (isConjunction(pattern)) {
@@ -576,9 +454,8 @@ class SpaceImpl : Space {
         val indexer = indexerFor(pattern)
         val own = matchOneWith(indexer, pattern)
         if (delegates.isEmpty()) return own
-        // Fan out per SUB-pattern, not per conjunction: the join has to be able to take one
-        // conjunct from the program and the next from its library, which matching each space
-        // whole and concatenating could not do.
+        // Fan out per sub-pattern, not per conjunction, so one conjunct can match the program
+        // and the next its library.
         var out: ArrayList<Map<String, Atom>>? = null
         for (q in delegateQueries(indexer, pattern)) {
             if (q.indexer.isEmptyIndex()) continue
@@ -596,8 +473,7 @@ class SpaceImpl : Space {
         val varNames = VariableSchema.fromPattern(pattern).variableNames
 
         return (0 until packedIndex.size()).map { mi ->
-            // resolve() already applies space-var substitutions to leaf atoms,
-            // so the values we see here are post-substitution.
+            // resolve() already applies space-var substitutions to leaf atoms.
             val bindings = packedIndex.resolve(mi, this)
             val out = mutableMapOf<String, Atom>()
             varNames.forEach { name ->
@@ -608,12 +484,8 @@ class SpaceImpl : Space {
     }
 
     /**
-     * Walk an atom tree and replace each Variable with its bound value from `map`,
-     * but ONLY when that value is itself not a Variable (i.e., it's concrete:
-     * Symbol / Grounded / Expression / Special).
-     *
-     * Concrete-only substitution is the load-bearing invariant of the join
-     * algorithm. See the conjunction section header for why Variables stay put.
+     * Replace each Variable with its value from `map`, but only when that value is not itself
+     * a Variable — the join's load-bearing invariant (see the conjunction section header).
      */
     private fun substituteConcreteBindings(atom: Atom, map: Map<String, Atom>): Atom {
         return when (atom) {
@@ -636,14 +508,8 @@ class SpaceImpl : Space {
      *   - concrete vs Variable → concrete wins;
      *   - two Variables → keep `a`'s (both are symbolically free; choice is arbitrary);
      *   - two equal concretes → no-op;
-     *   - two unequal concretes → return null (conflict).
-     *
-     * The substitution rule in joinConjunctionBranches makes the
-     * concrete-vs-concrete conflict path UNREACHABLE: once a variable has a
-     * concrete value in `a`, it's substituted out of the next pattern, so the
-     * next indexer can't produce a different concrete for it in `b`. The
-     * conflict branch is kept defensively in case the substitution rule is
-     * ever loosened.
+     *   - two unequal concretes → return null (conflict; unreachable under concrete-only
+     *     substitution, kept defensively).
      */
     private fun mergeBindings(a: Map<String, Atom>, b: Map<String, Atom>): Map<String, Atom>? {
         val result = a.toMutableMap()
@@ -661,11 +527,8 @@ class SpaceImpl : Space {
     }
 
     /**
-     * Apply a Map<String, Atom> of bindings to an atom skeleton. Counterpart of
-     * substituteVariables (which takes a Bindings interface). Unlike
-     * substituteConcreteBindings, this one substitutes ALL bound variables —
-     * it's used to render the user-supplied `dst` template once the conjunction
-     * join is complete, where any remaining unbound Variables stay as Variables.
+     * Render the `dst` template with a branch's bindings. Unlike substituteConcreteBindings,
+     * substitutes every bound variable; unbound ones stay.
      */
     private fun applyBindingMap(atom: Atom, map: Map<String, Atom>): Atom {
         return when (atom) {
@@ -681,9 +544,9 @@ class SpaceImpl : Space {
 
     companion object {
         /**
-         * Bumped by every [addDelegate]; each space's closure cache is keyed on it. Global rather
-         * than per-space because a delegate gained deep in the graph widens what its ancestors
-         * read, and an import is a once-per-module event, never a hot path.
+         * Bumped by every [addDelegate] and by any change to a delegated space; closure and
+         * query-plan caches are keyed on it. Global because a delegate gained deep in the graph
+         * widens what all its ancestors read.
          */
         @Volatile
         private var delegationEpoch: Long = 0

@@ -22,10 +22,8 @@ import kotlin.math.tan
  * The reference stdlib's `*-math` operations and the `min-atom`/`max-atom` pair, as grounded
  * functions over `Atom`s.
  *
- * Typed `Atom -> Atom` rather than `double -> double` because the reference's answer types are
- * not uniform and depend on the ARGUMENT: `(abs-math -5)` is `5` and `(abs-math -5.5)` is `5.5`,
- * while `(sqrt-math 9)` is `3.0` — a `Double` from an `Int` operand. Every behaviour here was
- * read off hyperon 0.2.10 rather than assumed; the ones worth naming:
+ * Typed `Atom -> Atom` because the reference's answer types depend on the argument:
+ * `(abs-math -5)` is `5`, while `(sqrt-math 9)` is `3.0`. Behaviour follows hyperon 0.2.10:
  *
  *  - `round-math` rounds AWAY FROM ZERO: `(round-math -5.5)` is `-6.0`, where `Math.round`
  *    would answer `-5` (it rounds half towards positive infinity).

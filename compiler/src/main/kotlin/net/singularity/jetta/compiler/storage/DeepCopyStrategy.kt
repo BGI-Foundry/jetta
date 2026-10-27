@@ -12,19 +12,13 @@ import java.nio.file.Path
 import java.nio.file.Paths
 
 /**
- * Default Track 2E strategy. For each compiled source `S`:
+ * The default strategy: each module's serialized space holds only its own top-level atoms.
  *
- *   `effective(S) = own(S)`
- *
- * Each module's serialized space holds ONLY its own top-level atoms. Imports are no
- * longer merged statically: `import!` is a runtime, order-sensitive operation (see
- * `JettaProgram.import!`) that copies a module's atoms into the target space at the point
- * of execution — the only model compatible with hyperon's order-sensitive `match &self`
- * (a `match` before an `import!` must not see the imported atoms; after it must). The
- * import graph is still recorded and surfaced in [manifestExtensionFor] so every reachable
- * module's `.jtsf` is loaded at `init` under its own id, ready for the runtime copy. Each
- * space is a fresh [SpaceImpl]; atom instances may be shared (the IR is immutable), but the
- * container is per-module so runtime mutations stay isolated.
+ * `import!` is a runtime, order-sensitive copy (`JettaProgram.import!`), as hyperon's
+ * `match &self` requires: a `match` before an `import!` must not see the imported atoms.
+ * [manifestExtensionFor] lists every reachable module so `init` loads its `.jtsf` for that
+ * copy. Atom instances may be shared (the IR is immutable), but each space is a fresh
+ * container so runtime mutations stay isolated.
  */
 object DeepCopyStrategy : StorageStrategy {
     override val kind: String = "deep-copy"
@@ -37,10 +31,7 @@ object DeepCopyStrategy : StorageStrategy {
     ): Map<ParsedSource, Space> {
         val spaces = mutableMapOf<ParsedSource, Space>()
 
-        // Compute for every source we know about — both user entries and imported
-        // modules. Each holds only its OWN atoms; the runtime `import!` copies them into
-        // whichever space its call targets, in program order. Imported-only modules still
-        // need their own .jtsf so init can register them for that copy.
+        // Imported-only modules need their own .jtsf too, for the runtime copy.
         val allSources = (userSources + cache.resolved.values).toSet()
         for (source in allSources) {
             val space = SpaceImpl()

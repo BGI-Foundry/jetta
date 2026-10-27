@@ -6,8 +6,8 @@ import net.singularity.jetta.compiler.frontend.ir.SourcePosition
 
 /**
  * Surfaced when an `import!` form names a module with characters outside
- * `[A-Za-z0-9_-]+`. v1 supports only sibling-relative names; hierarchical
- * paths and traversal segments are explicitly rejected.
+ * `[A-Za-z0-9_-]+`. Only sibling-relative names are supported; hierarchical
+ * paths and traversal segments are rejected.
  */
 class InvalidModuleNameMessage(
     val moduleName: String,

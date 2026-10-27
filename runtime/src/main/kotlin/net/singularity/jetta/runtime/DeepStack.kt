@@ -3,56 +3,40 @@ package net.singularity.jetta.runtime
 /**
  * Runs a compiled program on a thread with a large stack.
  *
- * Minimal MeTTa is written in continuation-passing style — `chain`/`unify`/`function` thread a
- * computation through nested lambdas — and the reference interpreter runs it on its own explicit
- * stack, so recursion depth is bounded by heap. JeTTa compiles those lambdas to JVM frames, and
- * the JVM has no tail calls, so the same program is bounded by the thread's stack instead:
- * hyperon's own `he_minimalmetta.metta` divides 350000 by 5 with 70000 recursive steps and
- * overflowed a default stack at around 1000.
+ * Minimal MeTTa is continuation-passing (`chain`/`unify`/`function` nest lambdas). The reference
+ * runs it on an explicit heap stack; JeTTa compiles the lambdas to JVM frames with no tail calls,
+ * so recursion depth is bounded by the thread's stack. The size is reserved address space, not
+ * committed memory. Override with `-Djetta.stackSize=<bytes|NNNk|NNNm|NNNg>`; `0` keeps the
+ * platform default and runs on the calling thread.
  *
- * A dedicated thread is the standard remedy on the JVM (Scala and Clojure do the same for deep
- * recursion) and costs one thread creation per run. The size is reserved address space, not
- * committed memory. Override with `-Djetta.stackSize=<bytes|NNNm|NNNg>`; `0` keeps the platform
- * default and runs the program on the calling thread.
- *
- * The program runs entirely inside that thread, so the thread-local [Matcher] binding stack it
- * builds is its own — nothing is shared with the caller, and the context class loader is carried
- * over so `JettaProgram.init` can still resolve the program's classes.
+ * The program's thread-local [Matcher] stack lives on that thread; the context class loader is
+ * carried over so `JettaProgram.init` can resolve the program's classes.
  */
 object DeepStack {
 
     const val STACK_SIZE_PROPERTY = "jetta.stackSize"
 
-    // 256 MB carries hyperon's own `he_minimalmetta` (70000 recursive steps) with room to
-    // spare — it needs just over 128 MB — while keeping the time a RUNAWAY recursion takes to
-    // hit the wall bounded. Reserved address space, not committed memory.
+    // Enough for hyperon's `he_minimalmetta` (70000 recursive steps, just over 128 MB) while
+    // keeping a runaway recursion's time to overflow bounded.
     private const val DEFAULT_STACK_BYTES = 256L * 1024 * 1024
 
     /**
      * Bytes of stack per MeTTa call level, for turning a `max-stack-depth` into a thread stack
-     * size. MEASURED at ~233 bytes/level on this compiler's output (a small recursive function
-     * over an `Int`: 8000 levels fit in 2 MB and 40000 in 8 MB, 10000 overflowed 2 MB) and then
-     * given a 4x margin, because a frame grows with the function's locals and the error must fall
-     * on the generous side: over-provisioning only lets a runaway recursion run a little longer,
-     * while under-provisioning would cut short a recursion the program asked to allow.
+     * size: a small recursive function takes ~233 bytes/level, given a 4x margin because frames
+     * grow with locals and erring generous only lets a runaway recursion run a little longer.
      */
     private const val BYTES_PER_CALL = 1024L
 
     /**
-     * The floor a sized stack is clamped to. A bound of a few hundred calls would compute a stack
-     * too small to load a space or run the reducer at all, and the program would overflow inside
-     * the runtime rather than in its own recursion. A trivial program was measured to run in
-     * 128 KB; this leaves room for the reflective paths on top of that.
+     * The floor a sized stack is clamped to, so a small bound still leaves room to load a space
+     * and run the reducer rather than overflowing inside the runtime.
      */
     private const val MIN_SIZED_BYTES = 512L * 1024
 
     /**
      * The stack size for a program that asked for [maxCalls] levels of recursion, clamped to
-     * [MIN_SIZED_BYTES] below and to the default above — the pragma exists to BOUND a program's
-     * recursion, never to hand it more stack than a program that asked for nothing.
-     *
-     * An explicit `-Djetta.stackSize` still wins: it is the operator's override of exactly this
-     * number, and a program's own pragma should not defeat it.
+     * [MIN_SIZED_BYTES] below and to the default above (the pragma only bounds). An explicit
+     * `-Djetta.stackSize` wins over the program's pragma.
      */
     fun stackBytesFor(maxCalls: Int): Long {
         if (System.getProperty(STACK_SIZE_PROPERTY) != null) return stackBytes()
@@ -73,18 +57,15 @@ object DeepStack {
     }
 
     /**
-     * Run [body] on a deep-stacked thread and wait for it. Anything it throws is rethrown here,
-     * unwrapped, so a caller that distinguishes `AssertionError` from other failures (the test
-     * runner, `assertEqual` in a compiled program) sees exactly what it would have seen from a
-     * direct call.
+     * Run [body] on a deep-stacked thread and wait for it. Anything it throws is rethrown here
+     * unwrapped, exactly as from a direct call.
      */
     @JvmStatic
     fun run(body: Runnable) = run(body, 0L)
 
     /**
      * As [run], but abandons the program after [timeoutMillis] (0 = wait forever) and throws
-     * [TimeoutException]. The thread is a daemon and is left running: a JVM thread cannot be
-     * stopped safely, and the caller — a test runner sweeping a corpus — needs to move on.
+     * [TimeoutException]. The daemon thread is left running: a JVM thread cannot be stopped safely.
      */
     @JvmStatic
     fun run(body: Runnable, timeoutMillis: Long) = run(body, timeoutMillis, stackBytes())
@@ -109,12 +90,10 @@ object DeepStack {
             }
         }, "jetta-main", bytes)
         thread.contextClassLoader = loader
-        // Daemon so a runaway program cannot keep the JVM alive after its caller gives up on
-        // it. The normal path joins below, so this changes nothing for a program that ends.
+        // Daemon so a runaway program cannot keep the JVM alive after its caller gives up on it.
         thread.isDaemon = true
         thread.start()
-        // Uninterruptible join: the program owns this thread, and surfacing a spurious
-        // InterruptedException in place of the program's own result would be a lie.
+        // Uninterruptible join: report the program's own result, not a spurious interrupt.
         var interrupted = false
         val deadline = if (timeoutMillis > 0L) System.currentTimeMillis() + timeoutMillis else 0L
         while (true) {
@@ -141,26 +120,19 @@ object DeepStack {
 
     /**
      * Entry point the generated `main(String[])` calls: locate the program's own `__main` and run
-     * it deep-stacked. Reflective because the call is emitted before the class exists, and
-     * because `__main`'s descriptor varies with what the last `!`-run returns.
+     * it deep-stacked. Reflective because `__main`'s descriptor varies with the last run's type.
      *
-     * A [MettaError] — a top-level `!`-run that answered `(Error …)` and so ended the program —
-     * is reported as the error TERM, not as a JVM stack trace: the error is a value the program
-     * computed, and the reference prints it as that run's result. We diverge from the reference on
-     * the exit code only: it leaves the process status at 0, and a failed program run that a shell
-     * or CI cannot notice is worse than a small divergence.
-     *
-     * This is the CLI path alone. A host that invokes `__main` itself (the test runner, the
-     * backend's unit tests) sees the [MettaError] and decides for itself.
+     * A [MettaError] (a top-level run answered `(Error …)`) is printed as the error term, as the
+     * reference prints it, but exits with status 1 where the reference exits 0, so shells and CI
+     * notice. Hosts that invoke `__main` themselves see the [MettaError] directly.
      */
     @JvmStatic
     fun runMain(className: String) = runMain(className, stackBytes())
 
     /**
-     * As [runMain], but for a program whose `(pragma! max-stack-depth N)` is a literal the
-     * compiler could read: the thread's stack is sized for N calls, so the JVM enforces the bound
-     * with no per-call counter, and `Errors.stackOverflow` turns the hit into the reference's
-     * `(Error <run> StackOverflow)`. See [stackBytesFor] for the unit conversion and its margins.
+     * As [runMain], for a program with a literal `(pragma! max-stack-depth N)`: the stack is sized
+     * for N calls ([stackBytesFor]) so the JVM enforces the bound with no per-call counter, and
+     * `Errors.stackOverflow` turns the overflow into `(Error <run> StackOverflow)`.
      */
     @JvmStatic
     fun runMain(className: String, maxCalls: Int) = runMain(className, stackBytesFor(maxCalls))

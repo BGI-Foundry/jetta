@@ -19,9 +19,8 @@ import java.nio.file.Files
  * invokes its generated entry method, classifies the outcome, and combines the result with
  * any matching entry from the supplied `xfail` map.
  *
- * The runner is intentionally sequential. The compiled programs touch static state in the
- * runtime (`JettaProgram.companion.space`, `Matcher`'s thread-local binding stack) and parallel
- * execution would require non-trivial coordination that v1 does not attempt.
+ * The runner is sequential: compiled programs share static runtime state (`JettaProgram`'s
+ * space registry, `Matcher`'s thread-local binding stack).
  */
 class JettaTestRunner {
 
@@ -56,15 +55,11 @@ class JettaTestRunner {
     /**
      * Compile and execute one source file, returning a [ReportEntry].
      *
-     * Compiles into a per-test temp directory which is removed in `finally`. While compilation
-     * and execution run, `System.out` / `System.err` are redirected into per-test buffers so
-     * that any printf-style output from the test (or noisy compiler logging) ends up in the
-     * report rather than the runner's own console.
+     * Compiles into a per-test temp directory, removed in `finally`. `System.out` / `System.err`
+     * are redirected into per-test buffers so all output ends up in the report.
      *
-     * The compile call is wrapped in `runCatching` separately from [invokeMain]; this matters
-     * because a `Throwable` from `compile()` is a compiler-level problem (`COMPILE_FAIL`) while
-     * a `Throwable` from the running program's `__main` is a runtime problem (`RUN_EXCEPTION`).
-     * Lumping them under one `try/catch` would misclassify VerifyError-style failures.
+     * The compile call is caught separately from [invokeMain]: a `Throwable` from `compile()` is
+     * a `COMPILE_FAIL`, one from the running program a `RUN_EXCEPTION`.
      */
     private fun runSingle(sourceFile: File, root: File, xfail: Map<String, XfailEntry>): ReportEntry {
         val relative = sourceFile.relativeTo(root).path
@@ -105,9 +100,7 @@ class JettaTestRunner {
             status = outcome.first
             message = outcome.second
         } catch (t: Throwable) {
-            // Anything outside the compile/run boundary — e.g. an unexpected I/O failure
-            // when redirecting streams. We still want a report entry rather than the
-            // whole run aborting.
+            // A failure outside compile/run (e.g. stream redirection) still yields a report entry.
             status = TestStatus.RUN_EXCEPTION
             message = "Test runner internal error: ${t::class.qualifiedName}: ${t.message}"
         } finally {
@@ -146,14 +139,8 @@ class JettaTestRunner {
      * `main` (or `__main`) method, and invoke it. Returns the resulting [TestStatus] and
      * a short human-readable message.
      *
-     * The class is loaded with a child classloader off [outputDir]; once the function
-     * returns, the loader becomes unreachable and its loaded classes can be unloaded by GC.
-     * This is what gives the runner test isolation across files: each test sees a fresh
-     * static state of its own generated class.
-     *
-     * `JettaProgram.setDataDir` is called before invocation because the generated `__main`
-     * begins with `JettaProgram.init(<className>)`, which loads `<className>.manifest.json`
-     * relative to that data directory.
+     * A fresh child classloader over [outputDir] gives each test fresh static state of its own
+     * generated class.
      */
     private fun invokeMain(outputDir: File, programName: String): Pair<TestStatus, String> {
         val classLoader = URLClassLoader(arrayOf(outputDir.toURI().toURL()), javaClass.classLoader)
@@ -162,10 +149,8 @@ class JettaTestRunner {
         } catch (e: ClassNotFoundException) {
             return TestStatus.RUN_EXCEPTION to "Generated class not found: $programName"
         }
-        // Prefer a 0-arg `main`, then `__main`, then JVM-style `main(String[])` as a last
-        // resort. Some JeTTa programs without `!`-runs may not have any of these (the
-        // compiler skips main generation when there is nothing to run); for those we
-        // surface a clear "no entry point" message instead of silently passing.
+        // Prefer a 0-arg `main`, then `__main`, then JVM-style `main(String[])`. A program with
+        // none of them is reported as such rather than passing silently.
         val method = mainClass.methods.firstOrNull { it.name == "main" && it.parameterCount == 0 }
             ?: mainClass.methods.firstOrNull { it.name == "__main" && it.parameterCount == 0 }
             ?: mainClass.methods.firstOrNull {
@@ -177,17 +162,13 @@ class JettaTestRunner {
         // <className>.manifest.json in dataDir; point it at our temp output dir.
         JettaProgram.setDataDir(outputDir.toPath())
 
-        // Make the program's own ClassLoader the thread context loader so JettaProgram.init
-        // can resolve the compiled classes named in `<program>.jctx` for variable-head
-        // dispatch (`findStatic`). Under the CLI everything is on one `-cp`, but here the
-        // program lives in a per-run URLClassLoader that the app loader can't see.
+        // JettaProgram.init resolves the classes named in `<program>.jctx` through the context
+        // loader, and the app loader cannot see this per-run URLClassLoader.
         val savedContextLoader = Thread.currentThread().contextClassLoader
         Thread.currentThread().contextClassLoader = classLoader
         return try {
-            // Deep-stacked, exactly as the generated `main` runs it: a minimal-MeTTa program
-            // recurses once per iteration and overflows a default stack long before it is
-            // wrong. DeepStack rethrows whatever the program threw, so the classification
-            // below is unchanged.
+            // Deep-stacked, as the generated `main` runs it. DeepStack rethrows whatever the
+            // program threw.
             DeepStack.run({
                 try {
                     if (method.parameterCount == 0) method.invoke(null)
@@ -206,16 +187,11 @@ class JettaTestRunner {
                 else -> TestStatus.RUN_EXCEPTION to "${cause::class.qualifiedName}: ${cause.message ?: ""}"
             }
         } catch (t: Throwable) {
-            // DeepStack rethrows the program's own throwable UNWRAPPED, so an assertion failure
-            // arrives here rather than inside an InvocationTargetException — classify it the
-            // same way, or every failing assertion would read as RUN_EXCEPTION. Everything else
-            // here is a class-loading or reflection-setup failure, e.g. the JVM verifier
-            // rejecting the bytecode of a buggy compile that returned exit 0.
+            // DeepStack rethrows the program's throwable unwrapped, so assertions land here too.
+            // Anything else is a class-loading or verification failure, or a timeout.
             when (t) {
                 is AssertionError -> TestStatus.ASSERT_FAIL to (t.message ?: t.toString())
-                // A top-level `(Error …)` ended the program, as it ends the reference script. The
-                // runs below it never happened, so this is a failure of the file — scoring it PASS
-                // is the inflation the whole classification exists to avoid.
+                // A top-level `(Error …)` ended the program early, as in the reference: a failure.
                 is MettaError -> TestStatus.ERROR_TERM to "${t.error}"
                 is DeepStack.TimeoutException -> TestStatus.RUN_EXCEPTION to "timeout: ${t.message}"
                 else -> TestStatus.RUN_EXCEPTION to "${t::class.qualifiedName}: ${t.message ?: ""}"
@@ -226,10 +202,8 @@ class JettaTestRunner {
     }
 
     /**
-     * How long a single program may run before the sweep abandons it. A corpus contains
-     * programs that do not terminate — the reference interpreter fails to finish eleven of the
-     * MeTTa-TS files either — and since [DeepStack] gives each run a 256 MB stack, a runaway
-     * recursion now takes minutes to hit the wall instead of milliseconds. Override with
+     * How long a single program may run before it is abandoned: some programs do not terminate,
+     * and on a [DeepStack] thread a runaway recursion takes minutes to overflow. Override with
      * `-Djetta.testTimeoutSeconds`; 0 waits forever.
      */
     private fun runTimeoutMillis(): Long =

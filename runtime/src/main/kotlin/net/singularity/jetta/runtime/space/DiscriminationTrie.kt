@@ -8,11 +8,9 @@ import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
 
 /**
- * A discrimination trie (à la Vampire / CeTTa) over the store's atoms, giving `match`
- * candidate retrieval in **O(query size)** instead of the O(store) full scan the lazy
- * [IndexerImpl] used to run per pattern. This is the "PE-based trie" step: a single
- * structural index maintained incrementally over the whole space, walked per query —
- * the inverse of building a per-pattern index by scanning.
+ * A discrimination trie (à la Vampire / CeTTa) over the store's atoms, maintained
+ * incrementally and walked per query: `match` candidate retrieval in O(query size)
+ * instead of an O(store) scan.
  *
  * ## What it indexes
  * Each stored atom is flattened to a pre-order token stream ([tokenize]): an expression
@@ -112,13 +110,9 @@ internal class DiscriminationTrie {
     fun lookup(query: Expression): List<Int> {
         val toks = tokenize(query)
         val result = sortedSetOf<Int>()
-        // (node, queryPos) already expanded. `Node` has no equals override, so a Pair uses
-        // the node's identity — a hash collision between two distinct nodes is resolved by
-        // identity equals, never by dropping one (which would be a false negative).
+        // (node, queryPos) already expanded; `Node` compares by identity.
         val visited = HashSet<Pair<Node, Int>>()
-        // Frontier entries pack (node, queryPos); different branches advance the query
-        // pointer by different amounts (a stored-var wildcard skips a whole query subterm),
-        // so positions are not uniform across the frontier.
+        // Positions differ across the frontier: a stored-var wildcard skips a whole query subterm.
         val work = ArrayDeque<Pair<Node, Int>>()
         work.addLast(root to 0)
         while (work.isNotEmpty()) {

@@ -35,8 +35,7 @@ class PackedIndex(
         val subs = getSpaceVarSubstitutions(matchIndex)
 
         schema.variableNames.forEachIndexed { varIndex, varName ->
-            // An unbound slot (see PackedMatch) contributes NO entry: the variable stays free,
-            // and substitution leaves a variable it finds no binding for as itself.
+            // An unbound slot (see PackedMatch) contributes no entry: the variable stays free.
             val packed = match.getBinding(varIndex) ?: return@forEachIndexed
             val atom = space.extractAtom(packed)
             bindings[varName] = if (subs.isNotEmpty()) applySubstitutions(atom, subs) else atom
@@ -46,11 +45,9 @@ class PackedIndex(
     }
 
     /**
-     * Atom-valued counterpart of [resolve]: extract each variable's value as the raw store
-     * [net.singularity.jetta.compiler.frontend.ir.Atom] with NO SAtom round-trip. Space-var
-     * substitutions (rare on the backward-chaining fast path) still convert only the small
-     * substituted RHS, and only when present; with empty subs the extracted atom is returned
-     * untouched (zero allocation).
+     * Atom-valued counterpart of [resolve]: each variable's value is the raw store
+     * [net.singularity.jetta.compiler.frontend.ir.Atom], with no SAtom round-trip unless
+     * space-var substitutions apply.
      */
     fun resolveToAtoms(matchIndex: Int, space: SpaceImpl): HashMap<String, Atom> {
         val match = matches[matchIndex]

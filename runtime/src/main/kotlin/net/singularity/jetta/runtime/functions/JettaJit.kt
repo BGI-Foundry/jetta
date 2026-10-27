@@ -25,35 +25,19 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * JIT-eval primitive — "the compiler is part of the runtime".
+ * JIT-eval primitive: [eval] takes a MeTTa expression as data and reduces it by compiling it
+ * to JVM bytecode at call time through the same [Emitter] pipeline the AOT compiler uses,
+ * loading the bytecode and invoking it — one code path for build time and call time.
  *
- * [eval] takes a MeTTa expression *as data* and reduces it by COMPILING it to JVM
- * bytecode at call time through the real [Emitter] pipeline (the same one the AOT
- * compiler uses), loading the bytecode, and invoking it — no separate interpreter for
- * dynamic forms. This completes the partial-eval bet: one code path for build-time and
- * call-time, so the AOT/interpreter divergence class of bugs cannot exist. It is also
- * what distinguishes JeTTa from PeTTa (`assertz`/`consult`) and hyperon (pure
- * interpreter): runtime metaprogramming at compiled speed.
- *
- * ## Scope — Step 1 MVP
- *
- * This slice proves the compile -> load -> invoke loop for expressions over SYSTEM
- * functions only (`(+ 1 2)` -> `3`, `(superpose (1 2 3))` -> `[1,2,3]`). User-function
- * support — resolving `(color)` against the running program's `(= …)` rules — is a
- * deliberate follow-up that plugs into [newEvalContext] (SEAM 1 below) WITHOUT touching
- * [eval]'s signature, the call path, or class loading.
- *
- * Deferred: `SwitchPoint` epoch invalidation, tree-walk cold path + tier-up, hidden-class
- * loading (SEAM 2), fully dynamic `(match …)` with a non-static template.
+ * With a [JitEnv] installed, eval'd code resolves and links against the running program's
+ * functions ([newEvalContext]); without one, only system functions resolve.
  */
 object JettaJit {
     private val counter = AtomicInteger(0)
 
     /**
      * Structural-shape cache: an expression compiled once is re-invoked on every later
-     * [eval] of the same shape. Keyed by the data's structural string (MVP); the
-     * `CanonicalFormRewriter`-based hash — which also folds alpha-equivalent variables —
-     * is the upgrade.
+     * [eval] of the same shape. Keyed by the data's string form.
      */
     private val cache = ConcurrentHashMap<String, CompiledEval>()
 
@@ -75,26 +59,17 @@ object JettaJit {
      */
     @JvmStatic
     fun eval(code: Any?): List<Atom> {
-        // An argument that is already a RESULT BAG means the call site evaluated it — JeTTa reduces
-        // eagerly wherever it reduces at all, so there is nothing left for `eval` to do and it is
-        // the identity. Same trade as `chain` / `function` / `return`: minimal MeTTa's stepping
-        // brackets carry no information for a compiler that does not step. The reference stdlib
-        // writes `(eval (get-metatype $atom))`, `(eval (if-equal …))`, `(eval (switch-minimal …))`
-        // — always a call, never data — and each arrived here as a `List` against a parameter typed
-        // `Atom`, which stored a List into the synthetic rule's `Atom[]` (ArrayStoreException in
-        // [compile]). `eval` still COMPILES a genuinely inert argument, which is the case it exists
-        // for: a program built at run time and handed over as data.
+        // A result bag means the call site already evaluated the argument (the stdlib's
+        // `(eval (if-equal …))` and the like), so `eval` is the identity, as `chain`/`function`/
+        // `return` are: a compiler that reduces eagerly has no step to take.
         if (code is List<*>) return normalize(code)
         val atom = code as? Atom ?: return normalize(code)
-        // …and anything that is not a runnable PROGRAM is likewise handed back as it stands. See
-        // [isRunnableProgram]: this is where the reference stdlib's `eval`s land, since each of them
-        // steps something a compiled call already reduced.
+        // Anything that is not a runnable program is handed back as it stands.
         if (!isRunnableProgram(atom)) return listOf(atom)
         val env = JitEnvRegistry.current()
-        // The structural cache is sound only for the env-less (system-only) path: with
-        // a forked env the result depends on WHICH program is running (owner classes)
-        // and on its current rule set, which mutates on redefinition. Env-aware caching
-        // + SwitchPoint invalidation is the follow-up; for now recompile per env-eval.
+        // The structural cache is sound only for the env-less (system-only) path: with an env
+        // the result depends on which program is running and on its current rule set, so
+        // env-evals recompile every time.
         val compiled =
             if (env == null) cache.getOrPut(cacheKey(atom)) { compile(atom, null) }
             else compile(atom, env)
@@ -104,21 +79,17 @@ object JettaJit {
 
     /**
      * `evalc <atom> <space>` — the reference's space-scoped `eval`. The space argument is
-     * accepted and, for `&self`, redundant: [eval] already runs against the program whose
-     * `JitEnv` is current, which IS `&self`. A DIFFERENT space would need the JIT env to be
-     * rebuilt from that space's rules, which is the same missing piece as an env-aware eval
-     * cache; no corpus or suite program passes anything but `&self`.
+     * ignored: [eval] runs against the current program, i.e. `&self`; another space is not
+     * supported.
      */
     @JvmStatic
     fun evalc(code: Any?, space: Any?): List<Atom> = eval(code)
 
     /**
-     * `metta <atom> <type> <space>` — the reference's full interpreter entry point: reduce
-     * [code] to its answers. JeTTa reduces eagerly wherever it reduces at all, so this is
-     * [eval]: the difference in hyperon is that `eval` takes ONE step while `metta` runs to a
-     * fixpoint, and a compiled call has already run to one. The TYPE argument is a checking
-     * hint the reference uses to reject a mistyped program before running it; type errors here
-     * are reported by the eval-time `BadArgType` paths instead.
+     * `metta <atom> <type> <space>` — the reference's full interpreter entry point. In hyperon
+     * `eval` takes one step and `metta` runs to a fixpoint; a compiled call already runs to one,
+     * so this is [eval]. The type and space arguments are ignored; type errors are reported by
+     * the eval-time `BadArgType` paths.
      */
     @JvmStatic
     fun metta(code: Any?, type: Any?, space: Any?): List<Atom> = eval(code)
@@ -126,26 +97,16 @@ object JettaJit {
     private fun cacheKey(code: Atom): String = code.toString()
 
     /**
-     * Whether [atom] is something this compiler can RUN, as opposed to a value or a template it
-     * should hand back unchanged. Three conditions, each of which the reference `stdlib.metta`
-     * reaches on an ordinary call:
+     * Whether [atom] is a program this compiler can run, as opposed to a value or template to hand
+     * back unchanged. It must be:
      *
-     *  * an APPLICATION, i.e. an `Expression`. A `Grounded` or a `Symbol` is already a value, and
-     *    compiling one is not merely wasteful but impossible — a synthetic rule whose body is a bare
-     *    number has no type to infer (`NotImplementedError: atom=4` out of the resolver).
-     *  * whose HEAD is a `Symbol` or a `Special`. An expression headed by a number is DATA — a
-     *    tuple, which is what `map-atom`'s recursion returns and then steps: `(eval (map-atom …))`
-     *    was asked to run `(3 4)` as a program.
-     *  * and either CLOSED or headed by a form that BINDS its own variables. A variable with no
-     *    binder has no value to give it and no slot to read it from: the atom is a TEMPLATE.
-     *    `(eval (sealed ($var) $map))` returns the user's `(+ $v 1)` to be substituted into later,
-     *    and compiling that produced arithmetic over a `Variable` (ClassCastException inside the
-     *    JIT-compiled body). A `match` pattern is the opposite case — its variables are bound by the
-     *    match, and running it is the whole point of reflective eval — so [BINDING_HEADS] are exempt.
+     *  * an `Expression` — a `Grounded` or `Symbol` is already a value (and a bare-number body has
+     *    no type to infer);
+     *  * headed by a `Symbol` or `Special` — one headed by a number is a data tuple, like `(3 4)`;
+     *  * closed, or headed by a form that binds its own variables ([BINDING_HEADS]). A variable
+     *    with no binder makes the atom a template, e.g. `(+ $v 1)` returned by `sealed`.
      *
-     * Deciding this here rather than in the rewriter is what keeps `(eval (snippet))` working, where
-     * `snippet` RETURNS CODE: its value is a closed application, so it is compiled — which is the
-     * whole point of the primitive.
+     * Decided at run time, so `(eval (snippet))` compiles the closed application `snippet` returns.
      */
     private fun isRunnableProgram(atom: Atom): Boolean {
         if (atom !is Expression) return false
@@ -165,9 +126,8 @@ object JettaJit {
 
     /**
      * Compile `code` as the body of a synthetic 0-arg function `(= (__evalN) code)`
-     * through the real pipeline, then load it. Mirrors `ReplImpl.compile` /
-     * `Compiler.compileMultipleSources`, but the input is already IR (no parse step) and
-     * we emit no `__main` (we invoke the synthetic entry directly).
+     * through the real pipeline, then load it. Like `Compiler.compileMultipleSources`, but the
+     * input is already IR and no `__main` is emitted (the synthetic entry is invoked directly).
      */
     private fun compile(code: Atom, env: JitEnv?): CompiledEval {
         val id = counter.getAndIncrement()
@@ -184,9 +144,8 @@ object JettaJit {
         val context = newEvalContext(messageCollector, env)
 
         val rewriter = CompositeRewriter()
-        // FunctionRewriter writes the `(= …)` rule back into the context's space — which
-        // is precisely why that space must be a throwaway (see newEvalContext): the
-        // synthetic rule must never leak into the caller's space.
+        // FunctionRewriter writes the `(= …)` rule into the context's space, which is why that
+        // space is a throwaway (see newEvalContext).
         rewriter.add {
             FunctionRewriter(
                 messageCollector, context.getSpace(),
@@ -202,30 +161,23 @@ object JettaJit {
             throw JitEvalException(code, messageCollector.list().joinToString("\n") { it.toString() })
         }
 
-        // Bake the CALLER's space name (not the unique synthetic class name) into the
-        // eval'd code's `&self`/match/dispatch sites, so they route to the running
-        // program's live space (registered by JettaProgram.init) rather than an empty
-        // space named after the throwaway synthetic class.
+        // Bake the caller's space name, not the synthetic class name, into the eval'd code's
+        // `&self`/match/dispatch sites, so they route to the running program's live space.
         val results = Emitter(emitMain = false, spaceNameOverride = JettaProgram.currentSpaceName())
             .emit(resolved)
         return CompiledEval(load(results, className, env), entry)
     }
 
     /**
-     * SEAM 1 — Context construction. The single point that decides which symbols the
-     * eval'd code can resolve.
+     * The [Context] eval'd code resolves against — the single point that decides which symbols
+     * it can see.
      *
-     * With a live [env] (same-JVM: REPL / in-process run), FORK the program's resolved
-     * [Context]: eval'd code resolves the program's user functions, and because the
-     * forked `resolvedFunctions` carries their owner classes, a user call becomes an
-     * `INVOKESTATIC` against the already-compiled class (it links, not recompiles). The
-     * fork shares the durable tables copy-on-write and gets a throwaway space, so the
+     * With a live [env], fork the program's resolved [Context]: user calls become `INVOKESTATIC`s
+     * against the already-compiled owner classes. The fork gets a throwaway space, so the
      * synthetic `(= (__evalN) …)` rule never touches the caller's space.
      *
-     * Without an env (cross-JVM `jetta`, or a direct [eval] call): a fresh system-only
-     * [Context] — resolves `+`, `superpose`, `match`, … but no user functions. The
-     * `.jctx`-persisted-overlay path that would restore user functions cross-JVM is a
-     * later slice.
+     * Without an env: a fresh system-only [Context] (`+`, `superpose`, `match`, … but no user
+     * functions).
      */
     private fun newEvalContext(messageCollector: MessageCollector, env: JitEnv?): Context {
         env?.let { return it.context.fork(SpaceImpl(), messageCollector) }
@@ -236,15 +188,12 @@ object JettaJit {
     }
 
     /**
-     * SEAM 2 — class loading. Defines the synthetic classes in a child [ClassLoader]
-     * whose parent resolves both the runtime symbols (`Matcher`, `Convert`, …) and, when
-     * an [env] is present, the program's compiled classes (so an eval'd user call's
-     * `INVOKESTATIC Foo.bar` links). Without an env, parent is JettaJit's own loader.
+     * Define the synthetic classes in a child [ClassLoader] whose parent resolves the runtime
+     * classes and, with an [env], the program's compiled classes. Without an env, the parent
+     * is JettaJit's own loader.
      *
-     * The hidden-class upgrade (GC-collectible, no metaspace growth — per the JIT-eval
-     * invariants) swaps only this method; deferred because `defineHiddenClass` requires
-     * the synthetic class to share the lookup's package, which the default-package class
-     * names produced here do not yet satisfy.
+     * Not hidden classes: `defineHiddenClass` requires the lookup's package, and the synthetic
+     * classes are in the default package.
      */
     private fun load(results: List<CompilationResult>, entryClassName: String, env: JitEnv?): Class<*> {
         val parent = env?.classLoader ?: JettaJit::class.java.classLoader

@@ -24,8 +24,7 @@ class Context private constructor(
     private val mapImpl: JvmMethod?,
     private val flatMapImpl: JvmMethod?,
     private val space: Space,
-    // DURABLE symbol tables — the resolved output of AOT, shared (copy-on-write) by
-    // [fork]. Default fresh for a top-level compile.
+    // Durable symbol tables — the resolved output of AOT, shared copy-on-write by [fork].
     val definedFunctions: MutableMap<String, SymbolDef>,
     private val resolvedFunctions: MutableMap<String, SymbolDef>,
     private val functions: MutableMap<String, FunctionDefinition>,
@@ -46,8 +45,7 @@ class Context private constructor(
 
     /** System function whose argument is a data tuple to enumerate (operator-as-data boundary). */
     private val SUPERPOSE = "superpose"
-    // TRANSIENT working state — what "comes out of a resolve/match pass". Always fresh
-    // (never shared by [fork]): each eval gets its own.
+    // Transient working state of a resolve pass; never shared by [fork].
     private val unresolvedElements = mutableMapOf<Int, AtomWithTypeInfo>()
     private val nodesToReplace = mutableMapOf<Atom, Atom>()
     private var main: FunctionDefinition? = null
@@ -56,17 +54,12 @@ class Context private constructor(
     private val matchPatterns = mutableSetOf<Expression>()
 
     /**
-     * Fork this resolved environment for JIT-eval (same-JVM). The durable symbol
-     * tables are shared copy-on-write via [OverlayMap] — the fork's synthetic
-     * `__evalN` lands in its own local layer and never pollutes the AOT tables, and
-     * concurrent/repeated evals stay independent. Transient working state and the
-     * space start fresh: [forkSpace] is a throwaway because FunctionRewriter writes the
-     * synthetic `(= (__evalN) …)` rule back into it (it must never be the caller's
-     * space), and [forkMessageCollector] isolates eval diagnostics.
+     * Fork this resolved environment for JIT-eval. The durable symbol tables are shared
+     * copy-on-write via [OverlayMap], so the fork's `__evalN` never reaches the AOT tables.
+     * [forkSpace] must be a throwaway space — FunctionRewriter writes the synthetic
+     * `(= (__evalN) …)` rule into it — and [forkMessageCollector] isolates eval diagnostics.
      *
-     * Because `resolvedFunctions` carries each program function's owner class, eval'd
-     * code that calls a user function resolves to an `INVOKESTATIC` against the
-     * already-compiled class — it LINKS, it does not recompile the rule body.
+     * Eval'd code calling a user function links against the already-compiled class.
      */
     fun fork(forkSpace: Space, forkMessageCollector: MessageCollector): Context = Context(
         forkMessageCollector,
@@ -97,15 +90,11 @@ class Context private constructor(
     }
 
     /**
-     * A function this context can resolve a call to. Two flavours, and the type says which:
-     *  - being COMPILED here — [func] is its definition, body included;
-     *  - LINKED from an already-compiled module's `.jctx` interface — [linked] is that entry and
-     *    [func] is null, because there IS no body on this side of the compile.
+     * A function this context can resolve a call to: either compiled here ([func] is its
+     * definition) or linked from a compiled module's `.jctx` interface ([linked] is that entry and
+     * [func] is null — there is no body to analyse).
      *
-     * Everything a call site needs is available either way and should be read through the
-     * accessors below rather than off [func], which is null exactly when there is nothing to
-     * analyse. The nullability is the point: a pass that wants a BODY cannot silently get a
-     * plausible-looking stub, it has to say what a linked module means for it.
+     * Call sites read it through the accessors below rather than off [func].
      */
     data class SymbolDef(
         val owner: String,
@@ -131,39 +120,22 @@ class Context private constructor(
         val arity: Int? get() = arrowType?.let { it.types.size - 1 }
 
         /**
-         * The parameter variables to bind when this function's NAME is used as a value and has to
-         * eta-expand into `(\ params (f params))`. A linked module has no parameter list to reuse,
-         * so one is synthesized from the arity — these are fresh binders, and the lambda that gets
-         * built is the only thing that ever reads them.
+         * The parameter variables for eta-expanding this function's name into `(\ params (f params))`.
+         * A linked function gets fresh binders synthesized from its arity.
          */
         fun parameterVariables(): List<Variable> =
             func?.params ?: List(arity ?: 0) { Variable("p$it") }
     }
 
     /**
-     * The module INTERFACE for everything resolved in this context, serialized to `<program>.jctx`
-     * at compile time. It carries more than a linker table because it has two readers:
-     *  - the RUNTIME (`JettaProgram.init` → `JettaLinkRegistry`) reads the first four columns to
-     *    resolve `($f x)` when `$f` names a user function, so an AOT run links against the compiled
-     *    method instead of leaving the application inert;
-     *  - the COMPILER reads the whole entry when it IMPORTS an ALREADY-COMPILED module, so a call
-     *    into it resolves without re-parsing and re-resolving that module's source. That needs the
-     *    declared MeTTa type and the `Atom`-parameter flavours on top of the JVM descriptor — see
-     *    [ModuleInterfaceEntry].
-     * Either way the table is the AOT-computed symbol table; recomputing it at load time is
-     * exactly the redundant work the partial-eval architecture exists to kill.
+     * The module interface for everything resolved in this context, serialized to `<program>.jctx`.
+     * Two readers: the runtime (`JettaLinkRegistry`) reads the first four columns to link
+     * `($f x)` to a compiled method, and the compiler reads whole entries when it imports an
+     * already-compiled module — see [ModuleInterfaceEntry].
      *
-     * Context-global (owner disambiguates), so every program's `.jctx` carries the full set.
-     * Skips synthetic entries (`__eval*`, `__main*`) and `main`, and any function that never got
-     * an arrow type (no JVM descriptor to link against).
-     *
-     * Also skips a definition SHADOWED BY A BUILTIN, for the reason its marker already gives:
-     * codegen emits no method for it, because no call site can link to it. Advertising it anyway
-     * described 16 of hyperon `stdlib.metta`'s 57 entries — `id`, `car-atom`, `collapse`,
-     * `assertEqual`, … — as methods of a class that does not have them. The runtime got away with
-     * it (`JettaLinkRegistry` catches the failed `findStatic` and drops the entry), but a compiler
-     * READING this table to link a call into an already-compiled module would emit an
-     * `INVOKESTATIC` to a method that is not there.
+     * Context-global (owner disambiguates). Skips synthetic entries (`__eval*`, `__main*`),
+     * `main`, functions without an arrow type, and definitions shadowed by a builtin (codegen
+     * emits no method for them).
      */
     fun linkerTable(): List<ModuleInterfaceEntry> =
         resolvedFunctions.entries
@@ -172,9 +144,7 @@ class Context private constructor(
                         !def.shadowedByRuntime
             }
             .map { (name, def) ->
-                // A linked module's entry is already an interface entry: pass it through rather
-                // than rebuild it, so the program's table says exactly what that module's own
-                // table said and a call linked through either one behaves identically.
+                // A linked entry passes through unchanged.
                 def.linked?.let { return@map it }
                 val jvm = def.toJvm()
                 ModuleInterfaceEntry(
@@ -220,35 +190,21 @@ class Context private constructor(
     }
 
     private fun SymbolDef.toJvm(): JvmMethod {
-        // A linked module's interface already carries the answer, computed when THAT module was
-        // compiled and with the body analysis below applied to a body this compile cannot see.
+        // A linked entry already carries the result of the body analysis below.
         linked?.let { return it.toJvmMethod() }
         val func = func!!
-        // A parameter the source declares literally `Atom` is hyperon's meta-type annotation. Only a
-        // builtin could say so before — `inertAtomParams` was reachable only from
-        // `registerExternals` — so a user function could not take a template, and the reference
-        // stdlib's `filter-atom` had its `(> $v 1)` reduced at the call site over a free variable.
-        //
-        // Which flavour it maps to depends on whether the argument can still be needed as a VALUE.
-        // Holding every such argument unconditionally is what hyperon does and what JeTTa cannot
-        // yet afford: hyperon keeps reducing a function's RESULT, so an unreduced term handed on
-        // is merely deferred work, while JeTTa returns its result as it stands — `(ift True
-        // (add-atom &kb (Green $x)))` would never perform the write (e1_kb_write).
-        //
-        // But that only bites when the parameter REACHES the result. When it does not — it is
-        // consumed by the clause guards alone, as in `(: eqa (-> Atom Atom Type))` with
-        // `(= (eqa $x $x) T)`, which compiles to `(match ((== $var0 $var1) => T))` — no reduced
-        // value of it is ever returned, so holding the term is both what hyperon does and free of
-        // the re-reduction debt. Deciding per parameter rather than per function keeps
-        // `(: f (-> Atom Atom …))` precise when one of its arguments escapes and the other does not.
+        // A parameter declared literally `Atom` (hyperon's meta-type) is held unreduced (inert)
+        // when it never reaches the result — consumed by clause guards alone, as in
+        // `(= (eqa $x $x) T)`. If it does reach the result, it is only a template param: hyperon
+        // would re-reduce the returned term, but JeTTa returns results as they stand, so a held
+        // `(add-atom &kb (Green $x))` would never perform its write. Decided per parameter.
         val declared = func.declaredAtomParams
         val escaping = if (declared.isEmpty()) emptySet() else resultVariableNames(func.body)
         val destructured = if (declared.isEmpty()) emptySet() else destructuredParamIndices(func.body)
         val held = declared.filterTo(mutableSetOf()) {
             func.params.getOrNull(it)?.name !in escaping && it !in destructured
         }
-        // …and a parameter whose value uses the rewriter has already wrapped in `(__force …)` is
-        // held whatever it reaches: the body evaluates it where it needs it, hyperon's way.
+        // A parameter whose value uses are already wrapped in `(__force …)` is always held.
         held += func.heldAtomParams
         return JvmMethod(
             owner = owner,
@@ -261,15 +217,9 @@ class Context private constructor(
     }
 
     /**
-     * The variable names that can appear in what [atom] EVALUATES TO, as opposed to those it
-     * merely inspects on the way. A `Match` branch's `cond` is a guard — `(== $var0 $var1)`
-     * decides which branch runs and contributes nothing to its value — so only branch bodies are
-     * followed. Everything else contributes every variable it holds.
-     *
-     * Conservative in the direction that preserves today's behaviour: a shape whose result
-     * positions are not obvious (a `Lambda` — its body may be returned, applied, or captured)
-     * reports ALL of its variables, which keeps the parameter on the existing reduce-the-argument
-     * path.
+     * The variable names that can appear in what [atom] evaluates to. A `Match` branch's `cond`
+     * is a guard, so only branch bodies are followed. A `Lambda` conservatively reports all of
+     * its variables.
      */
     private fun resultVariableNames(atom: Atom): Set<String> = when (atom) {
         is Variable -> setOf(atom.name)
@@ -280,12 +230,9 @@ class Context private constructor(
     }
 
     /**
-     * Indices of the parameters some clause takes APART. A destructured parameter escapes to the
-     * result through its pieces rather than by name — `(= (ev (Plus $a $b)) (+ (ev $a) (ev $b)))`
-     * compiles to a guard over `$var0` plus `DestructureBinding($a <- $var0[1])`, so `$var0`
-     * itself appears nowhere in the branch body while its parts carry the whole computation.
-     * Reading only [resultVariableNames] would call such a parameter unused and hold the
-     * argument as a term, which silently stops `(ev (d (Mul x x) x))` from evaluating anything.
+     * Indices of the parameters some clause takes apart. Such a parameter escapes to the result
+     * through its pieces, not by name — `(= (ev (Plus $a $b)) (+ (ev $a) (ev $b)))` binds
+     * `$a <- $var0[1]` — so [resultVariableNames] alone would miss it.
      */
     private fun destructuredParamIndices(atom: Atom): Set<Int> = when (atom) {
         is Match -> atom.branches.flatMapTo(mutableSetOf()) { branch ->
@@ -353,16 +300,11 @@ class Context private constructor(
     }
 
     /**
-     * Register a module compiled EARLIER, from its `.jctx` interface: each entry becomes a
-     * function whose calls link against the class the entry names. None of that module's source
-     * is parsed, resolved or generated here — that is the whole point of the artifact.
+     * Register a previously compiled module from its `.jctx` interface: calls link against the
+     * classes the entries name, without touching the module's source.
      *
-     * The entries land in the same three tables a source module's functions land in, so every
-     * downstream consumer sees a linked module exactly as it sees a compiled-here one: call
-     * resolution ([resolve]), the multi-owner union ([visibleAlternativeOwners] — which is what
-     * makes a user rule ADD to an imported one, the way the reference interpreter answers both
-     * `99` and `42` for a redefined `id`), the multivalued lift, and the linker table this very
-     * artifact is written from.
+     * The entries land in the same tables as source functions, so resolution, the multi-owner
+     * union ([visibleAlternativeOwners]), the multivalued lift and the linker table treat them alike.
      */
     fun addLinkedModule(entries: List<ModuleInterfaceEntry>) {
         entries.forEach { entry ->
@@ -400,9 +342,6 @@ class Context private constructor(
                 }
             }
 
-            // The literal's own type, recorded on the atom. A `Boolean` literal reached the TODO
-            // here (`(apply not False)` in an operator-typed argument slot), and the result was
-            // computed and dropped anyway.
             is Grounded<*> -> {
                 if (atom.type == null) atom.type = when (atom.value) {
                     is Int -> GroundedType.INT
@@ -441,12 +380,8 @@ class Context private constructor(
                                 }
 
                                 is Grounded<*> -> {
-                                    // A literal whose type doesn't match the param type
-                                    // (an Int reaching a still-Atom param mid-inference,
-                                    // or a genuine mismatch) is left for the authoritative
-                                    // resolve pass to box or report via
-                                    // IncompatibleTypesMessage — this heuristic pass must
-                                    // not crash on it.
+                                    // A mismatched literal is left for the resolve pass to
+                                    // box or report.
                                 }
 
                                 is Expression -> inferTypeForExpression(arg, scope)
@@ -496,10 +431,8 @@ class Context private constructor(
                     val (_, lhs, rhs) = expression.atoms
                     inferType(lhs, scope)
                     inferType(rhs, scope)
-                    // Propagate a known side's type to an unknown side. This is how
-                    // `(== $v 5)` infers `$v: Int` — the standard symmetry trick.
-                    // Order-comparison operators (<, >, ≤, ≥) only need a Number-ish
-                    // type but the side-propagation logic is the same.
+                    // Propagate a known side's type to an unknown side: `(== $v 5)` infers
+                    // `$v: Int`.
                     if (lhs.type != null && rhs.type == null) {
                         rhs.type = lhs.type
                         if (rhs is Variable) scope.data[rhs.name] = lhs.type!!
@@ -541,10 +474,7 @@ class Context private constructor(
             }
 
             is Lambda -> {
-                // Inline lambda application `((\ params body) args)` — common
-                // shape after `let` desugaring. Type is the lambda's declared
-                // return type when known, otherwise ATOM. Recurse into args
-                // so their types are inferred too.
+                // Inline lambda application `((\ params body) args)`, e.g. a desugared `let`.
                 expression.atoms.drop(1).forEach { inferType(it, scope) }
                 expression.type = atom.returnType ?: GroundedType.ATOM
             }
@@ -555,23 +485,15 @@ class Context private constructor(
             }
 
             is Grounded<*> -> {
-                // A LITERAL-headed expression — `(1 2 $d)` — is a data tuple, not an
-                // application: no value is callable, and a non-callable head is inert data by
-                // the same policy that makes an unresolved Symbol head data. Infer the
-                // elements' types (a nested call inside the tuple still needs them) and type
-                // the tuple itself ATOM, exactly as the expression-headed arm above does.
-                // Used to be a `TODO`, which crashed the whole compile on a shape the parser
-                // accepts and the runtime handles.
+                // A literal-headed expression — `(1 2 $d)` — is a data tuple, typed ATOM; its
+                // elements still need types for nested calls.
                 expression.atoms.forEach { inferType(it, scope) }
                 expression.type = GroundedType.ATOM
             }
 
             is Variable -> {
-                // Variable-headed application — `($f x y)` in higher-order code.
-                // The variable's own ArrowType (if any) determines the result type;
-                // otherwise treat the call as inert/ATOM. JIT-eval dispatcher
-                // ([net.singularity.jetta.runtime.functions.JettaCallSite]) handles
-                // it at runtime.
+                // Variable-headed application `($f x y)`: typed by the variable's ArrowType if
+                // any, otherwise ATOM; dispatched at run time by `JettaCallSite`.
                 expression.atoms.drop(1).forEach { inferType(it, scope) }
                 val arrow = atom.type as? ArrowType
                 expression.type = arrow?.types?.lastOrNull() ?: GroundedType.ATOM
@@ -649,8 +571,7 @@ class Context private constructor(
     private fun refineFunctionArrowTypes(): Boolean {
         var changed = false
         resolvedFunctions.toList().forEach { (_, def) ->
-            // Nothing to refine for a module linked from its artifact: its type was settled when
-            // that module was compiled, and there is no body here to collect a better one from.
+            // A linked function's type is final.
             val func = def.func ?: return@forEach
             val arrowType = func.arrowType ?: return@forEach
             val paramTypes = arrowType.types.dropLast(1)
@@ -678,14 +599,9 @@ class Context private constructor(
                 paramTypes
             }
 
-            // 2. Lift an ATOM/ANY return type to the resolved body type. An untyped
-            //    `fib` resolves its body (`if`) to Int, but the arrow's return was
-            //    frozen at Any on the first pass (it is only ever *set*, never
-            //    refined). Codegen would then emit `ireturn` of a primitive against
-            //    an Object descriptor → VerifyError. Only widen the dynamic top
-            //    (Atom/Any) toward a concrete grounded type, never a SeqType (the
-            //    multivalued List contract owns that), so this is monotonic and the
-            //    enclosing fixpoint converges.
+            // 2. Lift an ATOM/ANY return type to the resolved body type (an untyped `fib`'s
+            //    body is Int), so the descriptor matches the returned value. Only the dynamic
+            //    top is refined, never toward a SeqType, so the fixpoint converges.
             val bodyType = inferReturnFromBody(func)
             val refinedReturn = if ((currentReturn == GroundedType.ATOM || currentReturn == GroundedType.ANY) &&
                 bodyType != null && bodyType != GroundedType.ATOM && bodyType != GroundedType.ANY &&
@@ -707,14 +623,10 @@ class Context private constructor(
     }
 
     /**
-     * Arithmetic operands are numeric, so pin any still-untyped variable operand
-     * to a numeric type. This is the mechanism that lets an untyped `(+ $x $x)`
-     * infer `$x: Int` — the same symmetry the comparison operators already use to
-     * type `(== $v 5)`. `+ - *` are Int unless a sibling operand is Double (float
-     * contagion); `div`/`mod` are integer-only. Writing both the operand's own
-     * `.type` and `scope.data` lets sibling occurrences resolve immediately and
-     * lets [refineFunctionArrowTypes] lift the type onto the function's parameter.
-     * Only genuinely untyped (null) operands are touched, never a concrete type.
+     * Pin still-untyped variable operands of arithmetic to a numeric type, so an untyped
+     * `(+ $x $x)` infers `$x: Int`. `+ - *` are Int unless a sibling is Double; `div`/`mod` are
+     * Int. Both `.type` and `scope.data` are written, so [refineFunctionArrowTypes] can lift the
+     * type onto the parameter.
      */
     private fun inferArithmeticOperandTypes(op: String, operands: List<Atom>, scope: Scope) {
         val numeric = when {
@@ -731,41 +643,27 @@ class Context private constructor(
     }
 
     /**
-     * D2.2 (tier i): a grounded arithmetic op applied to a concrete non-numeric operand is an
-     * eval-time type error (hyperon yields `(Error <expr> (BadArgType <pos> Number <actual>))`).
-     * When an operand's type is a known non-numeric grounded scalar (today `String`), stamp the
-     * node `ATOM` and return true — this routes codegen away from the inline `IADD`/`DADD` fast
-     * path onto its ATOM branch, where `FunctionEmitter` emits the `(Error …)` atom for THIS
-     * node instance (identity-precise — a structurally-identical `(+ …)` inside quoted expected
-     * data is emitted verbatim, not turned into an error). Numeric operands (Int/Long/Double) and
-     * gradual ones (`Atom`/`%Undefined%`/a bound `Variable`) are left on the normal path.
+     * Whether a grounded arithmetic op has a known non-numeric operand (`String`) — an eval-time
+     * type error; hyperon yields `(Error <expr> (BadArgType <pos> Number <actual>))`. The caller
+     * stamps such a node `ATOM`, where codegen emits the `(Error …)`.
      */
     private fun hasGroundedArithmeticTypeError(operands: List<Atom>): Boolean =
         operands.any { it.type == GroundedType.STRING }
 
     /**
-     * A grounded arithmetic op computes over numbers, so a bare [Symbol] operand — `(+ ln 2)`,
-     * where `ln` is an ordinary symbol rather than a grounded function — is neither a number nor
-     * something that reduces to one. hyperon leaves the whole application UNREDUCED (c1:
-     * `(> 4 (+ ln 2))` → `(> 4 (+ ln 2))`), so stamp the node `ATOM` and let codegen take its
-     * inert branch and quote the expression. Without this the operand reached `IADD` and tripped
-     * `FunctionEmitter.type`'s `TODO` — a bare Symbol has no JVM type, so arithmetic codegen
-     * could never have handled one. Variables (pinned numeric by [inferArithmeticOperandTypes]),
-     * nested calls and grounded numbers are untouched.
+     * Whether an arithmetic operand can never be a number: a bare [Symbol] (`(+ ln 2)`) or a free
+     * run variable. hyperon leaves such an application unreduced, so the caller stamps it `ATOM`
+     * and codegen quotes it.
      */
     private fun hasUnreducibleArithmeticOperand(operands: List<Atom>, scope: Scope): Boolean =
         operands.any { it is Symbol || isFreeRunVariable(it, scope) }
 
     /**
-     * A variable with no binder at all: it occurs in a top-level `!`-run, whose generated `__main_N`
-     * has no parameters and no match pattern, and it is not in scope. c1 expects
-     * `(> 4 (+ $x 2))` back unreduced for exactly this reason.
+     * A variable with no binder at all: it occurs in a top-level `!`-run (`__main_N` has no
+     * parameters) and is not in scope, so `(> 4 (+ $x 2))` stays unreduced.
      *
-     * Restricted to run functions on purpose. Inside an ordinary function an untyped variable is a
-     * parameter or a destructured match binding — [inferArithmeticOperandTypes] must keep pinning
-     * those to a numeric type (that is what lets an untyped `(+ $x $x)` compile at all), and a
-     * destructured binding is not in `scope.data` before it is pinned, so "absent from scope" alone
-     * would wrongly condemn `subsum`'s `(* $x $b)`.
+     * Restricted to run functions: elsewhere an untyped variable is a parameter or a destructured
+     * binding (not in `scope.data` until pinned), which [inferArithmeticOperandTypes] must pin.
      */
     private fun isFreeRunVariable(atom: Atom, scope: Scope): Boolean =
         atom is Variable && scope[atom.name] == null &&
@@ -773,12 +671,9 @@ class Context private constructor(
                 ?.name?.startsWith(FunctionRewriter.MAIN) == true
 
     /**
-     * An arithmetic form that cannot be computed because an operand is a plain symbol — `(+ ln 2)`,
-     * the node [hasUnreducibleArithmeticOperand] stamps `ATOM`. An enclosing order comparison then
-     * has no Bool value either and must stay inert as a whole: c1 expects `(> 4 (+ ln 2))` back
-     * unchanged. Tested STRUCTURALLY, not by the `ATOM` type, because many legitimately comparable
-     * operands are Atom-typed at compile time (an untyped function's result, an `Atom` parameter
-     * holding a grounded number) and those must keep compiling to a real comparison.
+     * An arithmetic form that cannot be computed — `(+ ln 2)`, see [hasUnreducibleArithmeticOperand].
+     * An enclosing comparison then stays inert as a whole: `(> 4 (+ ln 2))`. Tested structurally,
+     * not by the `ATOM` type, which many comparable operands legitimately have.
      */
     private fun isUnreducibleArithmetic(atom: Atom, scope: Scope): Boolean =
         atom is Expression && arithmeticOpName(atom.atoms.firstOrNull()) != null &&
@@ -798,13 +693,9 @@ class Context private constructor(
     }
 
     /**
-     * D2.4 (increment 1): `==`/`!=` are grounded `(-> $t $t Bool)`, so both operands must
-     * share a type. Detect a statically-known numeric-vs-`String` mismatch — the one
-     * concretely-decidable grounded case — which hyperon reports as
-     * `(Error <expr> (BadArgType <pos> Number String))`. Scoped narrowly on purpose: two
-     * numbers, two Strings, or any operand whose type is gradual (`Atom`/`Any`/`%Undefined%`/a
-     * bound `Variable`) or a reference (Symbol, structural expression) is NOT flagged here —
-     * those stay on the Bool/structural path. Custom-typed operand mismatches are increment 2.
+     * `==`/`!=` are grounded `(-> $t $t Bool)`. Detects a statically known numeric-vs-`String`
+     * mismatch, which hyperon reports as `(Error <expr> (BadArgType <pos> Number String))`.
+     * Gradual or reference operand types are not flagged.
      */
     private fun hasGroundedComparisonTypeError(lhs: Atom, rhs: Atom): Boolean {
         fun isNumeric(t: Atom?) =
@@ -816,15 +707,10 @@ class Context private constructor(
     }
 
     /**
-     * Infer a function's return type from the result-position types in its body,
-     * unifying the branches of an `if`/Match. A *self-recursive* call whose type is
-     * still the unrefined dynamic top (Atom/Any/null) contributes no information —
-     * this is a least-fixpoint from bottom, so a tail-recursive body such as gcd's
-     * `(if (== $b 0) $a (gcd $b (mod $a $b)))` yields Int (from the base case)
-     * rather than collapsing to Any when unified with the recursive call's
-     * provisional Atom. A *genuinely* Atom leaf (a Symbol, or a call to some other
-     * Atom-returning function) is kept, so heterogeneous functions still type as
-     * Atom. Returns the plain body type when no branch is informative.
+     * Infer a function's return type from the result-position types in its body, unifying the
+     * branches of an `if`/Match. A self-recursive call still typed Atom/Any/null contributes
+     * nothing (least fixpoint), so gcd's `(if (== $b 0) $a (gcd $b (mod $a $b)))` yields Int.
+     * Returns the plain body type when no branch is informative.
      */
     private fun inferReturnFromBody(func: FunctionDefinition): Atom? {
         val types = mutableListOf<Atom>()
@@ -856,15 +742,9 @@ class Context private constructor(
     }
 
     /**
-     * A comparison forces both operands to a common type. When one side is a
-     * concrete grounded type and the other is a still-untyped variable, pin the
-     * variable — this is how `(== $m 0)` infers `$m: Int`, mirroring the symmetry
-     * the [inferType] pass already performs and complementing the arithmetic
-     * operand inference so a parameter used only in comparisons still gets a
-     * concrete type. Only a genuinely untyped (null) variable is touched — an Atom
-     * operand (e.g. a symbol or a destructured pattern var) is left alone so the
-     * comparison-over-Atom codegen path is preserved, and a symbolic comparison
-     * such as `(== $x Foo)` (concrete side is Atom) propagates nothing.
+     * A comparison forces both operands to a common type: an untyped variable opposite a concrete
+     * grounded type is pinned to it (`(== $m 0)` infers `$m: Int`). Atom-typed operands are left
+     * alone, and `(== $x Foo)` propagates nothing.
      */
     private fun propagateComparisonOperandType(lhs: Atom, rhs: Atom, scope: Scope) {
         fun pin(variable: Atom, other: Atom) {
@@ -903,16 +783,8 @@ class Context private constructor(
     }
 
     /**
-     * Validate executable top-level runtime entrypoints after resolution.
-     *
-     * This pass is intentionally conservative:
-     * - it checks only generated executable entrypoints (`__main` and `__main_*`)
-     * - it reports unresolved symbol-head expressions only when they are used in
-     *   executable position
-     * - it does not attempt to reject symbolic/data-heavy user-defined functions yet
-     *
-     * The goal is to improve diagnostics for broken top-level `!expr` programs
-     * without over-constraining MeTTa-style symbolic code.
+     * Report unresolved symbol-headed calls in executable position of the generated entry points
+     * (`__main`, `__main_*`). User functions are not checked, since symbolic code is legitimate.
      */
     private fun validateExecutableCalls(source: ParsedSource) {
         source.code.forEach { atom ->
@@ -983,19 +855,8 @@ class Context private constructor(
     }
 
     /**
-     * Rewrites generated `__main` into a codegen-friendly form by extracting each
-     * run step from the top-level `run-seq` body into a separate synthetic helper
-     * function and replacing the original step with a call to that helper.
-     *
-     * This transformation is purely operational:
-     * - it does not decide which expressions belong to space
-     * - it does not change top-level MeTTa semantics
-     * - it preserves run order and final result semantics
-     *
-     * After top-level semantics were split in the rewriter, `__main` contains only
-     * executable top-level `!expr` forms. This method exists only to simplify later
-     * frontend/backend stages that work better when each main step is represented as
-     * an ordinary function call.
+     * Extract each run step of the generated `__main` `run-seq` body into a helper function
+     * `__main_N` and call it in place. Purely operational: run order and results are unchanged.
      */
     private fun normalizeMainForCodegen(source: ParsedSource): ParsedSource {
         val code = mutableListOf<Atom>()
@@ -1043,11 +904,8 @@ class Context private constructor(
         main = source.code.find { it is FunctionDefinition && it.name == FunctionRewriter.MAIN } as? FunctionDefinition
         resolveSource(source)
         typeInferenceLoop(source)
-        // Refine ATOM params and ATOM/ANY return types from resolved body types,
-        // re-resolving between rounds so a refined return type propagates to the
-        // (recursive) call sites that consume it — which in turn can make another
-        // body/param type concrete. Refinement only widens the dynamic top toward a
-        // concrete type, so it is monotonic and converges; the bound is a safety net.
+        // Refine ATOM params and ATOM/ANY return types from body types, re-resolving between
+        // rounds so a refined type reaches its call sites. Monotonic; the bound is a safety net.
         var round = 0
         do {
             val changed = refineFunctionArrowTypes()
@@ -1055,11 +913,8 @@ class Context private constructor(
             round++
         } while (changed && round < 16)
         val normalizedMain = normalizeMainForCodegen(source)
-        // Annotate BEFORE the post-resolve rewriters: both the multivalued marking and the
-        // multivalued LIFT read a name's user `=` definition, and a shadowed one has to be
-        // invisible to them for the same reason codegen skips it — the call links to the builtin.
-        // The warning is emitted separately, further down, because `messageCollector.clear()`
-        // below would otherwise swallow it.
+        // Annotate before the post-resolve rewriters, which must not see shadowed definitions.
+        // The warning is reported at the end, after `messageCollector.clear()`.
         markDefinitionsShadowedByRuntime(normalizedMain)
         val postprocessed = applyPostResolveRewriters(normalizedMain)
         messageCollector.clear()
@@ -1073,32 +928,17 @@ class Context private constructor(
     }
 
     /**
-     * A `=` rule whose name JeTTa grounds natively can never be reached as a CALL: [resolve]
-     * consults [systemFunctions] first, so every call site — in this module and in any importer —
-     * links to the builtin. Compiling a method for it anyway is dead code that can still fail
-     * verification, and verification is never local: one bad method takes the whole class with it.
-     *
-     * The reference `stdlib.metta` redefines a dozen such names on top of hyperon's Rust primitives
-     * (`cdr-atom`, `car-atom`, `case`, `collapse`, `empty`, `quote`, `nop`, `assertEqual`, `help!`,
-     * …), and one of them cannot be represented at all: `help!` is written there at two arities,
-     * which merge into a single method whose body loads a parameter its descriptor does not declare.
-     *
-     * Marking them is not new policy — the resolver has always preferred the builtin, so no call
-     * site changes meaning. The rule itself still reaches the SPACE as an ordinary `(= …)` atom, so
-     * the reflective path (`match &self (= …)`, runtime dispatch) sees exactly what it saw before.
-     * Only the unreachable JVM method disappears. Reported as a WARNING, because a user who writes
-     * such a rule expecting it to be called deserves to know it will not be.
+     * Mark `=` rules whose name and arity JeTTa grounds natively: [resolve] consults
+     * [systemFunctions] first, so no call site can reach them (the reference stdlib redefines
+     * `cdr-atom`, `case`, `collapse`, … this way). Codegen emits no method for them; the rule
+     * still reaches the space, so the reflective path is unaffected.
      */
     private fun markDefinitionsShadowedByRuntime(source: ParsedSource) {
         source.code.filterIsInstance<FunctionDefinition>().forEach { def ->
             if (def.isShadowedByRuntime()) return@forEach
             val builtin = systemFunctions[def.name] ?: return@forEach
-            // Shadowing is per NAME AND ARITY, not per name. A builtin can only swallow a call
-            // it could actually serve: `(= (div $x $y $accum) …)` is a three-argument rule and
-            // the grounded `div` takes two, so the rule is reachable and must be compiled.
-            // hyperon agrees — `he_minimalmetta.metta` defines exactly that `div/3` on top of
-            // the grounded `div/2` and calls it. Marking it shadowed left `(div 350000 5 0)`
-            // inert with no method and no diagnostic.
+            // Shadowing is per name and arity: a rule `(= (div $x $y $accum) …)` is reachable
+            // beside the grounded two-argument `div`.
             if (builtinArity(builtin) != def.params.size) return@forEach
             def.annotations.add(PredefinedAtoms.SHADOWED_BY_RUNTIME)
         }
@@ -1112,9 +952,8 @@ class Context private constructor(
         builtin.jvmMethod.descriptor.parseDescriptor().size - 1
 
     /**
-     * The warning for [markDefinitionsShadowedByRuntime], reported separately because the
-     * annotation has to be in place before the post-resolve rewriters run while the message must
-     * survive the `messageCollector.clear()` between them.
+     * The warning for [markDefinitionsShadowedByRuntime], reported separately so it survives
+     * `messageCollector.clear()`.
      */
     private fun reportDefinitionsShadowedByRuntime(source: ParsedSource) {
         source.code.filterIsInstance<FunctionDefinition>()
@@ -1123,18 +962,10 @@ class Context private constructor(
     }
 
     /**
-     * After type inference has converged and the post-resolve rewriters have run, any
-     * user function still lacking an arrowType has a body whose type could not be
-     * inferred: a bare-variable identity body (`(= (I $x) $x)`) or a body headed by an
-     * unresolved symbol (`(= (hide $x) (empty))`). In MeTTa these are ordinary rewrite
-     * rules — `(I 5)` and `(hide …)` must still reduce — so default their signature to
-     * Atom and register them. Without this the final [resolveSource] below leaves such
-     * calls inert: `resolve(name)` returns null, the call gets no `.resolved`, and
-     * codegen quotes it as data (so an argument's applicative side effects are lost).
-     * [defaultUntypedToAtom] fabricates the same arrowType for the method body later, but
-     * it runs *after* call-site resolution — too late to turn the call into an
-     * INVOKESTATIC. Only `=`-rule heads reach here as FunctionDefinitions (plain data
-     * facts are space atoms, never functions), so genuine data constructors are untouched.
+     * Give every user function still lacking an arrowType — `(= (I $x) $x)`,
+     * `(= (hide $x) (empty))` — an Atom signature and register it, so the final [resolveSource]
+     * links its calls instead of leaving them inert. Must run before call-site resolution, unlike
+     * [defaultUntypedToAtom].
      */
     private fun registerUntypedFunctions(source: ParsedSource) {
         val owner = source.getJvmClassName()
@@ -1162,12 +993,8 @@ class Context private constructor(
             is FunctionDefinition -> {
                 atom.params.forEach { it.type = it.type ?: GroundedType.ATOM }
                 defaultUntypedToAtom(atom.body)
-                // Symmetric with the Lambda branch below: when the earlier
-                // inference passes left arrowType null (e.g. identity-style
-                // `(= (I $x) $x)` has no constraint that pins a non-Atom
-                // type), aggregate it from the now-defaulted params and body.
-                // Without this the backend hits `arrowType!!` in
-                // getJvmDescriptor and NPEs.
+                // As for Lambda below: build a missing arrowType from the defaulted params and
+                // body; the backend requires one.
                 if (atom.arrowType == null) {
                     val paramTypes = atom.params.map { it.type!! }
                     val returnType = atom.body.type ?: GroundedType.ATOM
@@ -1236,9 +1063,8 @@ class Context private constructor(
             }
             addResolvedFunction(owner, scope.functionDefinition as FunctionDefinition)
         } else {
-            // Body type is known but some params couldn't be inferred
-            // (e.g., they only appear inside quote blocks or are purely symbolic).
-            // Default unresolved params to Atom.
+            // Some params could not be inferred (e.g. they appear only inside quotes):
+            // default them to Atom.
             val body = scope.functionDefinition.body
             resolveAtom(body, scope)
             val bodyType = body.type ?: inferBodyTypeFromMatch(body) ?: inferBodyType(body)
@@ -1299,9 +1125,8 @@ class Context private constructor(
             source.code.forEach {
                 when (it) {
                     is FunctionDefinition -> {
-                        // A `!`-run sees only what has been imported into `&self` BEFORE it.
-                        // Everything else — an ordinary function, hoisted and resolved at call
-                        // time — keeps the unbounded view.
+                        // A `!`-run sees only what was imported into `&self` before it; an
+                        // ordinary function keeps the unbounded view.
                         visibleOwners = runOrdinal(it.name)
                             ?.let { n -> visibleOwnersAt(self, schedule, n) }
                         resolveFunctionDefinition(self, it)
@@ -1317,12 +1142,10 @@ class Context private constructor(
     }
 
     /**
-     * The source's `import!` directives keyed by the ordinal of the `!`-run that performs them.
-     * `FunctionRewriter` has already split every top-level `!`-form into `__main_<k>` in source
-     * order, so the ordinal IS the program order — no separate bookkeeping is needed. Each entry
-     * is (target space, imported module); the target is `&self` as written, a named space, or —
-     * for a directive spliced out of an imported module — that module's own name (see
-     * `ImportResolutionPass.rebindSelf`).
+     * The source's `import!` directives keyed by the ordinal of the `!`-run (`__main_<k>`, in
+     * source order) that performs them. Each entry is (target space, imported module); the target
+     * is `&self`, a named space, or — for a directive spliced out of an imported module — that
+     * module's name (see `ImportResolutionPass.rebindSelf`).
      */
     private fun importSchedule(source: ParsedSource): Map<Int, Pair<String, String>> = buildMap {
         source.code.forEach { atom ->
@@ -1343,11 +1166,8 @@ class Context private constructor(
 
     /**
      * Which modules a run at [ordinal] may resolve against: [self], plus the transitive closure
-     * of the imports performed STRICTLY BEFORE it. Transitive because an import copies the source
-     * module's space as it stands, and a module has by then imported its own dependencies into
-     * itself — f1's `g` lives in moduleC, which moduleA imports into itself at run 4, and moduleA
-     * reaches `&self` at run 10, so `g` is resolvable from run 11 on and not at run 9. An import
-     * into a NAMED space contributes nothing to `&self` unless that space is itself reachable.
+     * of the imports performed strictly before it (an imported module brings its own imports).
+     * An import into a named space contributes only if that space is itself reachable.
      */
     private fun visibleOwnersAt(
         self: String,
@@ -1374,21 +1194,15 @@ class Context private constructor(
         }
         val scope = Scope(functionDefinition)
         resolveAtom(functionDefinition.body, scope)
-        // If arrowType is still null after resolving, try to infer it.
-        // This handles purely symbolic functions like (= (And T T) T)
-        // where body type is known but no explicit type annotation exists.
+        // Infer a missing arrowType from the body, e.g. for `(= (And T T) T)`.
         if (functionDefinition.arrowType == null && functionDefinition.name != FunctionRewriter.MAIN) {
             val bodyType = functionDefinition.body.type
                 ?: inferBodyTypeFromMatch(functionDefinition.body)
                 ?: inferBodyType(functionDefinition.body)
             if (bodyType != null) {
                 functionDefinition.body.type = bodyType
-                // Prefer a type inferred into the scope (e.g. `$m` pinned to Int by
-                // an arithmetic operand or a comparison) over the head param
-                // Variable's own type: the head's param instances are distinct
-                // objects from the body occurrences and never receive the inferred
-                // type directly, so reading `param.type` alone would freeze an
-                // arithmetic-only parameter at Atom.
+                // The scope holds types inferred from body occurrences, which are distinct
+                // Variable objects from the head params.
                 val types = functionDefinition.params.map {
                     it.type ?: scope.data[it.name] ?: GroundedType.ATOM
                 } + bodyType
@@ -1400,11 +1214,7 @@ class Context private constructor(
     }
 
     private fun isAssignableFrom(left: Atom, right: Atom): Boolean {
-        // Atom and Any are the dynamic top: any value is assignable to them (the
-        // call site boxes a primitive as needed). Without this, passing an Int to
-        // an Atom-typed parameter — routine when a self-recursive callee's param
-        // type is still the provisional Atom — is falsely reported as an
-        // incompatibility instead of being boxed.
+        // Atom and Any are the dynamic top: anything is assignable (primitives are boxed).
         if (left == GroundedType.ANY || left == GroundedType.ATOM) return true
         return left == right
     }
@@ -1424,12 +1234,9 @@ class Context private constructor(
         if (atom !is Expression) return
         val head = atom.atoms.firstOrNull()
         val headName = (head as? Symbol)?.name
-        // [executeSpecialHeads] additionally treats a Special-headed sub-form (arithmetic) as
-        // executable, which is what turns c1's `(ln (+ 2 2))` into `(ln 4)`: unresolved, the `(+ 2 2)`
-        // stays untyped and codegen quotes it as a thunk. OFF by default, because a Special-headed
-        // form inside genuine data must stay inert — c3's `(stv (* 0.8 (s-tv (TV …))) …)` is a data
-        // template whose `(* …)` is not reducible at that point, and executing it hands the
-        // multiplication an unbound Variable.
+        // [executeSpecialHeads] also executes Special-headed sub-forms (`(ln (+ 2 2))` → `(ln 4)`).
+        // Off by default: in a data template like `(stv (* 0.8 (s-tv (TV …))) …)` the `(* …)`
+        // may hold unbound variables.
         val specialIsExecutable = executeSpecialHeads && head is Special
         if (specialIsExecutable || (headName != null && resolve(headName) != null)) {
             resolveExpression(atom, scope)
@@ -1442,29 +1249,16 @@ class Context private constructor(
         logger.trace { "Resolving atom: $atom" }
         when (atom) {
             is Expression -> {
-                // If the expected type is Atom, this expression is data (a constructor),
-                // not a function call — don't try to resolve its head symbol.
-                // Exception: a Special head (flat-map?/map?/if/arithmetic/…) is always
-                // an executable form, even in an argument position with expected type
-                // Atom — route it through resolveExpression so it receives its resolved
-                // symbol and SeqType. Without this, a nested (flat-map? …) passed as a
-                // call argument (e.g. inside `(ift (flat-map? …) …)`) would be stamped
-                // Atom and reach codegen unresolved.
+                // With expected type Atom and an unknown head, this is data (a constructor).
+                // A Special head (flat-map?/if/arithmetic/…) is always executable.
                 val head = atom.atoms.firstOrNull()
                 if (suggestedType == GroundedType.ATOM && head !is Special &&
                     resolve((head as? Symbol)?.name ?: "") == null
                 ) {
                     atom.type = GroundedType.ATOM
-                    // Applicative order: a data constructor does not suppress reduction of
-                    // its arguments. Descend through the (data) constructor and resolve any
-                    // reducible call nested inside — e.g. `(Cons (Bind $x (ev $e $env)) …)`,
-                    // so codegen evaluates `(ev …)` and stores its VALUE, not an inert thunk.
-                    // Pure data (symbols, literals, unknown sub-constructors) is left inert.
-                    // Scan ALL elements including the head: for a plain tuple whose head is
-                    // itself a call — `((add-atom …) (remove-atom …))`, the argument of
-                    // `hide`/`superpose` — element 0 is a value too and must be reduced.
-                    // A Symbol constructor head (`Cons`) is a no-op in resolveNestedCallsInData
-                    // (not an Expression), so genuine constructors are unaffected.
+                    // Applicative order: calls nested in data are still reduced —
+                    // `(Cons (Bind $x (ev $e $env)) …)` stores the value of `(ev …)`. The head
+                    // is scanned too: in `((add-atom …) (remove-atom …))` it is a call.
                     atom.atoms.forEach { resolveNestedCallsInData(it, scope) }
                 } else {
                     resolveExpression(atom, scope)
@@ -1485,9 +1279,7 @@ class Context private constructor(
                         }
                     }
                 } else {
-                    // Variable not in scope — could be a match-time pattern variable
-                    // (e.g., nested destructuring in Match branches).
-                    // Default to Atom type; only report error if type was explicitly expected.
+                    // Not in scope — e.g. a match-time pattern variable. Default to Atom.
                     atom.type = atom.type ?: GroundedType.ATOM
                 }
             }
@@ -1503,13 +1295,9 @@ class Context private constructor(
                 atom.arrowType = atom.arrowType ?: suggestedType as? ArrowType
                 atom.type = atom.arrowType ?: suggestedType
                 atom.params.forEachIndexed { index, variable ->
-                    // A lambda can legitimately have MORE parameters than its suggested arrow type
-                    // declares: the branch lambdas of `letMatch` / `unifyMatch` take one argument
-                    // per variable in the PATTERN, a count no system-function declaration can
-                    // state. Those parameters carry bindings read out of a match, so `Atom` is
-                    // their type. Indexing blindly threw ArrayIndexOutOfBounds and killed the
-                    // whole compile (a 4-variable `unify` pattern is enough — the reference
-                    // stdlib's `get-doc` uses one).
+                    // A lambda may have more parameters than its suggested type declares: the
+                    // branch lambdas of `letMatch` / `unifyMatch` take one per pattern variable.
+                    // Those carry match bindings, typed `Atom`.
                     variable.type = atom.arrowType?.types?.getOrNull(index) ?: GroundedType.ATOM
                 }
                 val lambdaTypeInfo = createLambdaTypeInfo(scope, atom)
@@ -1526,12 +1314,9 @@ class Context private constructor(
                 }
                 val def = definedFunctions[atom.name]
                 if (def == null) {
-                    // If no suggested type, this is just a plain symbol constant (e.g., T, F)
-                    // — not a function reference, so no error needed.
-                    //
-                    // A BUILTIN's name where a function is expected — `(apply not False)` — is the
-                    // operator passed as a value: data here, applied through the variable-head
-                    // dispatch that links grounded operators at run time.
+                    // Without a suggested type this is a plain symbol constant (T, F).
+                    // A builtin's name where a function is expected — `(apply not False)` — is
+                    // data here, applied later by variable-head dispatch.
                     if (suggestedType is ArrowType && isBuiltinName(atom.name)) {
                         atom.type = GroundedType.ATOM
                         return
@@ -1541,31 +1326,21 @@ class Context private constructor(
                     }
                     return
                 }
-                // Where no FUNCTION is expected — a data slot, a tuple, a rule's result, an untyped
-                // parameter — the name is the symbol, as in the reference: `(justdata f 2)` is data
-                // holding `f`, and `((notjustdata 42) 21)` applies the returned `f` through the
-                // variable-head dispatch. Eta-expanded there, a `JettaLambda` object landed in an
-                // `Atom[]` (ArrayStoreException) or printed as `(lol (JettaLambda$0@… 42))`.
+                // Where no function is expected, the name is the symbol, as in the reference:
+                // `(justdata f 2)` is data holding `f`.
                 if (suggestedType !is ArrowType) {
                     atom.type = GroundedType.ATOM
                     return
                 }
-                // A function's NAME where a function is expected — passed to a higher-order
-                // parameter declared as an arrow. It eta-expands into `(\ params (f params))` below.
-                //
-                // An incompatibility can only be reported when there is something to compare:
-                // both a type expected here and a declared arrow type. Neither is guaranteed —
-                // an argument slot typed `Atom`, or any value position with no expectation at
-                // all, gives no suggested type, and an untyped callee has no arrow type — and
-                // asserting them threw instead (the `!!`s this replaces).
+                // A function's name passed to an arrow-typed parameter eta-expands into
+                // `(\ params (f params))` below.
                 val declared = def.arrowType
                 if (suggestedType != null && declared != null && suggestedType != declared) {
                     messageCollector.add(IncompatibleTypesMessage(suggestedType, declared, atom.position))
                     return
                 }
                 if (declared == null) {
-                    // Nothing to build a typed reference from. The name stays a plain atom and
-                    // the application it ends up in is reduced by runtime dispatch.
+                    // Untyped callee: the name stays a plain atom, reduced by runtime dispatch.
                     atom.type = GroundedType.ATOM
                     return
                 }
@@ -1588,21 +1363,15 @@ class Context private constructor(
             }
 
             is ArrowType -> {
-                // An ArrowType atom in a value position (not a type annotation) — e.g.
-                // the literal `(-> Number Number Number)` on the RHS of `assertEqual`,
-                // or the result of evaluating `(get-type +)`. It's inert data; the
-                // resolver just stamps its type. Codegen turns it into a runtime atom.
+                // An ArrowType in value position, e.g. `(-> Number Number Number)` as an
+                // `assertEqual` operand, is inert data.
                 atom.type = atom.type ?: GroundedType.ATOM
             }
 
             is Special -> {
-                // A bare Special in a VALUE position — an operator used as data, e.g. an
-                // element of a data tuple like `(superpose (+ - *))` where `+`/`-`/`*` are
-                // selected as symbols and later applied via variable-head dispatch
-                // (`(ev (Bin $op …)) → ($op …)`). A Special can only reach resolveAtom as an
-                // operand/element (an operator that HEADS an expression is handled by the
-                // Expression case), so stamping it inert ATOM here is narrow: it rescues a
-                // case that previously crashed and never touches operator-as-head reduction.
+                // A bare Special in value position is an operator used as data — e.g. in
+                // `(superpose (+ - *))`, later applied via variable-head dispatch. Heads are
+                // handled by the Expression case.
                 atom.type = atom.type ?: GroundedType.ATOM
             }
 
@@ -1642,10 +1411,8 @@ class Context private constructor(
             expression.type = GroundedType.ATOM
             return
         }
-        // A grounded operator applied to the wrong number of operands is DATA, not a call — the
-        // Special branches below each destructure a fixed shape and would otherwise throw. Same
-        // policy as the arity guard on a user-defined function below: leave the form inert,
-        // resolve what is inside it, and let the runtime reduce the completed application.
+        // A grounded operator applied to the wrong number of operands is data, as with the
+        // arity guard on user functions below: leave it inert and resolve its contents.
         if (expression.isMisappliedSpecial()) {
             expression.type = GroundedType.ATOM
             expression.arguments().forEach { resolveAtom(it, scope) }
@@ -1655,37 +1422,22 @@ class Context private constructor(
             is Symbol -> {
                 val resolved = resolve(atom.name, expression.arguments().size)
                 val expectedArity = resolved?.arrowType()?.let { it.types.size - 1 }
-                // The guard used to require `definedFunctions[atom.name] != null`, i.e. it only
-                // covered USER-defined callees. A system function has no entry there, so an
-                // over-applied one walked straight into `arrowType.types[index]` below and threw
-                // IndexOutOfBounds (hit while parsing the reference `stdlib.metta`). Arity is a
-                // property of the resolved symbol, whoever owns it.
                 if (resolved != null && expectedArity != null &&
                     expression.arguments().size != expectedArity
                 ) {
-                    // Arity mismatch on a user-defined function: an under-application
-                    // like `(S Z)` for 3-ary S, or a partial like `(K $x)`. This is NOT
-                    // a JVM-invokable call — it's an inert MeTTa expression (data). Leave
-                    // `resolved` null so codegen emits a quoted expression; runtime
-                    // dispatch (JettaCallSite) can still reduce it via a matching `(= …)`
-                    // space rule. Without this guard, codegen would emit an INVOKESTATIC
-                    // with the function's full arity and the verifier/frame computation
-                    // fails on the argument-count mismatch.
+                    // Arity mismatch (user or system function) — `(S Z)` for 3-ary S, or a
+                    // partial `(K $x)` — is inert data, not an invokable call. `resolved` stays
+                    // null; runtime dispatch (JettaCallSite) may still reduce it via a space rule.
                     expression.type = GroundedType.ATOM
                     expression.arguments().forEach { resolveAtom(it, scope) }
                 } else if (resolved != null) {
                     val arrowType = resolved.arrowType()
                     expression.arguments().mapIndexed { index, arg ->
                         if (atom.name == SUPERPOSE && arg is Expression) {
-                            // operator-as-data: `superpose` enumerates its argument tuple as
-                            // DATA, so a Special/operator head inside it — `(superpose (+ - *))`
-                            // — is NOT executed as arithmetic; the operators pass through as
-                            // symbols to be applied later by variable-head dispatch
-                            // (`(ev (Bin $op …)) → ($op …)`). This is keyed on the CALLEE
-                            // (superpose), never on `suggestedType == ATOM`: an untyped
-                            // function's ATOM-defaulted param still reduces its arguments as
-                            // before. Genuine Symbol-headed nested calls inside the tuple are
-                            // still reduced (applicative order) by resolveNestedCallsInData.
+                            // `superpose` enumerates its argument tuple as data: in
+                            // `(superpose (+ - *))` the operators are not executed. Keyed on the
+                            // callee, not on an ATOM-typed parameter. Symbol-headed calls inside
+                            // the tuple are still reduced.
                             arg.type = GroundedType.ATOM
                             arg.atoms.forEach { resolveNestedCallsInData(it, scope) }
                         } else {
@@ -1706,16 +1458,9 @@ class Context private constructor(
                         }
                     }
                 } else {
-                    // A name that resolves but is NOT YET VISIBLE here (its module is imported
-                    // into `&self` further down the file) must lose any stamp an earlier pass
-                    // left on it. The first resolution rounds run while `__main` is still one
-                    // monolithic run — there is no ordinal to gate on — so `(g 3)` gets a
-                    // `.resolved` then; this pass runs after the split and must retract it, or
-                    // codegen emits the static call anyway (f1 :56).
-                    // The stale TYPE has to go with it: the earlier pass stamped the callee's
-                    // return type (`Int` for `g`), and codegen would then emit an inert
-                    // Expression while promising a primitive on the stack (VerifyError).
-                    // Un-resolved application = data = ATOM.
+                    // A name not yet visible here (its module is imported further down) loses
+                    // the `.resolved` and type an earlier round — run before `__main` was split
+                    // into ordinals — stamped on it. An unresolved application is data: ATOM.
                     if (isShadowedByVisibility(atom.name)) {
                         expression.resolved = null
                         expression.type = GroundedType.ATOM
@@ -1723,11 +1468,8 @@ class Context private constructor(
                     // Always track as unresolved so subsequent passes can retry
                     unresolvedElements[expression.id] = AtomWithTypeInfo(expression, scope)
                     if (definedFunctions[atom.name] == null) {
-                        // If the enclosing function has a Match body, unresolved symbols
-                        // in expression-head position are data constructors (e.g., And, Pair)
-                        // that should be quoted, not reported as errors.
-                        // Also skip error if any param is typed Atom — the function accepts
-                        // dynamic values so unresolved symbols are constructors.
+                        // In a function with a Match body, or with an Atom-typed param, an
+                        // unresolved head is a data constructor (And, Pair), not an error.
                         if ((scope.functionDefinition is FunctionDefinition &&
                                     scope.functionDefinition.body is Match) ||
                             scope.functionDefinition.params.any { it.type == GroundedType.ATOM }
@@ -1735,21 +1477,15 @@ class Context private constructor(
                             expression.type = GroundedType.ATOM
                             expression.arguments().forEach { resolveAtom(it, scope) }
                         } else {
-                            // An unresolved head is DATA. The reference interpreter has no notion
-                            // of an unresolved symbol at all — a head with no `=` rule leaves the
-                            // application inert — so this is reported only where JeTTa cannot
-                            // REPRESENT that: see [demandsGroundedResult].
+                            // An unresolved head is data — in the reference a head with no `=`
+                            // rule leaves the application inert. Reported only where JeTTa cannot
+                            // represent that: see [demandsGroundedResult].
                             if (demandsGroundedResult(scope)) {
                                 messageCollector.add(CannotResolveSymbolMessage(atom.name, atom.position))
                             }
-                            // Reported or not, treat the application as the inert data it is and
-                            // resolve the reducible sub-calls in its ARGUMENTS: an unknown head does
-                            // not suppress reduction of what it is applied to (c1 `(ln (+ 2 2))` →
-                            // `(ln 4)`). Without this the arguments were left untyped, so codegen
-                            // quoted `(+ 2 2)` as a thunk. Via [resolveNestedCallsInData], not a bare
-                            // `resolveAtom`, so genuine data — in particular a bare function NAME in
-                            // an argument slot — is left alone instead of being resolved as a
-                            // function reference against a null suggested type.
+                            // An unknown head does not suppress reduction of its arguments:
+                            // `(ln (+ 2 2))` → `(ln 4)`. [resolveNestedCallsInData] leaves genuine
+                            // data, such as a bare function name, alone.
                             expression.type = GroundedType.ATOM
                             expression.arguments().forEach {
                                 resolveNestedCallsInData(it, scope, executeSpecialHeads = true)
@@ -1765,21 +1501,12 @@ class Context private constructor(
                     resolveAtom(cond, scope)
                     resolveAtom(thenBranch, scope)
                     resolveAtom(elseBranch, scope)
-                    // Either branch may still be untyped if it contains an unresolved
-                    // grounded call (e.g. `(superpose ())` before that built-in is
-                    // implemented). Fall back to ATOM rather than crashing.
+                    // A branch may still be untyped (an unresolved call); fall back to ATOM.
                     val thenT = thenBranch.type ?: GroundedType.ATOM
                     val elseT = elseBranch.type ?: GroundedType.ATOM
-                    // A homogenized multivalued `if` stays a List. CanonicalFormRewriter
-                    // seq-wraps the scalar arm of an `if` whose other arm is a multivalued
-                    // (List) call, so both arms are Lists (upholding "multivalued `-> T` is
-                    // physically `List<T>`"). If either arm is a SeqType, the `if` is a
-                    // SeqType — and BOTH arms must carry the SAME element type so the
-                    // consuming map?/flat-map? lambda (typed to that element) can unbox
-                    // uniformly. A seq-wrapped scalar arm's element type came from the scalar
-                    // (typically Atom); re-pin that seq artifact to the more specific element
-                    // type (a grounded value beats Atom) so emitSeq unwraps its Grounded
-                    // instead of leaving a raw Atom (Grounded→Number CCE downstream).
+                    // A homogenized multivalued `if` (CanonicalFormRewriter seq-wraps its scalar
+                    // arm) is a SeqType, and both arms must share one element type for the
+                    // consuming lambda: re-pin the seq-wrapped arm to the more specific one.
                     if (thenT is SeqType || elseT is SeqType) {
                         val thenE = (thenT as? SeqType)?.elementType ?: thenT
                         val elseE = (elseT as? SeqType)?.elementType ?: elseT
@@ -1798,13 +1525,8 @@ class Context private constructor(
                     val (_, lhs, rhs) = expression.atoms
                     resolveAtom(lhs, scope)
                     resolveAtom(rhs, scope)
-                    // D2.4 (increment 1): `==`/`!=` are grounded `(-> $t $t Bool)` — both
-                    // operands must share a type. A concrete numeric-vs-String mismatch is an
-                    // eval-time type error (hyperon yields `(Error <expr> (BadArgType …))`).
-                    // Stamp the node ATOM so codegen routes it onto the value path (emitting the
-                    // `(Error …)` atom) instead of the Bool comparison path — where an integer
-                    // opcode over a String operand would VerifyError. Genuine Bool comparisons
-                    // and structural `==` over two references are left untouched.
+                    // A numeric-vs-String mismatch is stamped ATOM, so codegen emits the
+                    // `(Error …)` atom instead of a Bool comparison.
                     if (hasGroundedComparisonTypeError(lhs, rhs)) {
                         expression.type = GroundedType.ATOM
                     } else {
@@ -1821,9 +1543,8 @@ class Context private constructor(
                     resolveAtom(lhs, scope)
                     resolveAtom(rhs, scope)
                     propagateComparisonOperandType(lhs, rhs, scope)
-                    // An operand that cannot be computed leaves the comparison without a Bool
-                    // value, so the whole form stays inert data (c1 `(> 4 (+ ln 2))`). Unlike
-                    // `==`/`!=`, order comparisons have no symbolic fallback to fall back to.
+                    // An uncomputable operand leaves the whole form inert: `(> 4 (+ ln 2))`.
+                    // Unlike `==`/`!=`, order comparisons have no symbolic fallback.
                     expression.type =
                         if (isUnreducibleArithmetic(lhs, scope) || isUnreducibleArithmetic(rhs, scope)) {
                             GroundedType.ATOM
@@ -1892,14 +1613,9 @@ class Context private constructor(
                     resolveAtom(lambda, scope)
                     expression.arguments().drop(1).forEach { resolveAtom(it, scope) }
                     val bodyType = lambda.body.type ?: GroundedType.ATOM
-                    // A map? lambda whose body is a void/Unit call — e.g. mapping `println`
-                    // over a multivalued bag, `(map? (\ _x (println _x)) (pick))` — must
-                    // still return a reference for the `JettaFunction` SAM: emitCall
-                    // leaves a null placeholder on the stack after a void call, and the
-                    // lambda ARETURNs it. A Unit/primitive return type would emit a void
-                    // return / IRETURN of that null → VerifyError. Retype the lambda's
-                    // return (and the map?'s element) as ANY so codegen ARETURNs; the map?
-                    // then yields a bag of Units (side effects already happened).
+                    // A lambda whose body is a Unit call — `(map? (\ _x (println _x)) (pick))` —
+                    // must still return a reference for the `JettaFunction` SAM (codegen leaves
+                    // a null placeholder after a void call), so its return is retyped ANY.
                     val elementType = if (bodyType == GroundedType.UNIT) {
                         lambda.arrowType = lambda.arrowType?.let {
                             ArrowType(it.types.dropLast(1) + GroundedType.ANY)
@@ -1915,23 +1631,15 @@ class Context private constructor(
                     resolveAtom(lambda, scope)
                     expression.arguments().drop(1).forEach { resolveAtom(it, scope) }
                     val bodyType = lambda.body.type ?: GroundedType.ATOM
-                    // flat-map? FLATTENS: its lambda returns a List<B> and the result is
-                    // List<B>, not List<List<B>> (runtime `simpleFlatMap` splices each
-                    // sub-list's elements into one flat list). So when the body is already a
-                    // Seq, that IS the result type — wrapping it again over-nests the SeqType
-                    // (`Atom**`/`Atom***` for chained flat-maps like `gen`), which drives
-                    // codegen to build a `List[]` and then ArrayStore a bare element into it.
-                    // A non-Seq body (defensive / degenerate) still gets one Seq layer.
+                    // flat-map? flattens: a lambda returning List<B> gives List<B>, not
+                    // List<List<B>>. A non-Seq body (degenerate) gets one Seq layer.
                     expression.type =
                         if (bodyType is SeqType) bodyType else SeqType(bodyType, lambda.body.position)
                     expression.resolved = flatMapSymbol
                 }
 
                 Predefined.QUOTE -> {
-                    // A quoted form is inert data. Stamp it Atom: callers that pass a
-                    // (quote …) as an argument with expected type Atom relied on the
-                    // resolveAtom data-shortcut for this type; now that Special heads are
-                    // routed here, set it explicitly.
+                    // A quoted form is inert data.
                     expression.type = GroundedType.ATOM
                 }
 
@@ -1939,12 +1647,8 @@ class Context private constructor(
                 Predefined.PATTERN,
                 Predefined.TYPE,
                 Predefined.ARROW -> {
-                    // Specials used as data heads (curried `(= ((K $x) $y) …)`,
-                    // meta-rule `(= (= $x $x) T)`, tuple type tag `(: (A B) …)`,
-                    // doc/annotation `(@ doc-string …)`, or a type form sitting in
-                    // a value position). The rewriter-fallback (21bbee2) routes
-                    // them to the space as facts; here in resolve they're inert
-                    // data — type ATOM, recurse to resolve sub-atoms.
+                    // Specials used as data heads — curried `(= ((K $x) $y) …)`, meta-rule
+                    // `(= (= $x $x) T)`, `(: (A B) …)`, `(@ …)`, a type form as a value.
                     expression.type = GroundedType.ATOM
                     expression.atoms.drop(1).forEach { resolveAtom(it, scope) }
                 }
@@ -1960,23 +1664,16 @@ class Context private constructor(
             }
 
             is Lambda -> {
-                // Inline lambda application `((\ ($x …) body) arg …)` — the shape
-                // `let` desugars into. Resolve the argument(s) first so their types
-                // are known, propagate them onto the bound parameters, then resolve
-                // the lambda body (so grounded calls such as superpose/collapse inside
-                // it are resolved, not left inert). The application's type is the
-                // body's resolved type — which may be multivalued (Atom*) when the
-                // body is e.g. `(superpose …)`.
+                // Inline lambda application `((\ ($x …) body) arg …)`, a desugared `let`:
+                // argument types flow onto the parameters, then the body is resolved; the
+                // application has the body's type (possibly a SeqType).
                 val args = expression.arguments()
                 args.forEach { resolveAtom(it, scope) }
                 if (atom.params.size == args.size) {
                     val paramTypes = atom.params.mapIndexed { index, param ->
                         param.type ?: args[index].type?.let { argType ->
-                            // A multivalued argument (SeqType) is ITERATED: the map?/flat-map?
-                            // lift feeds the lambda one element at a time, so the param is
-                            // element-typed — e.g. `(let $e (gen $d) …)` binds $e to each of
-                            // gen's results, not to the whole bag. Typing it as the SeqType
-                            // makes the body treat the element as a List (Symbol→List CCE).
+                            // A multivalued argument is iterated by the lift, so the param is
+                            // element-typed: `(let $e (gen $d) …)` binds each result.
                             if (argType is SeqType) argType.elementType else argType
                         } ?: GroundedType.ATOM
                     }
@@ -1997,9 +1694,8 @@ class Context private constructor(
             }
 
             is Grounded<*>, is ArrowType -> {
-                // Expression with a non-functional head — a literal `(2 7)` tuple,
-                // a `((-> A B) ...)` type form used as data, etc. The whole
-                // expression is inert data; recurse to resolve sub-atoms.
+                // A non-functional head — a literal `(2 7)` tuple, a `((-> A B) ...)` type
+                // form — makes the expression inert data.
                 expression.type = GroundedType.ATOM
                 expression.atoms.forEach { resolveAtom(it, scope) }
             }
@@ -2012,9 +1708,7 @@ class Context private constructor(
         var elementType: Atom? = null
         expression.arguments().forEach {
             resolveAtom(it, scope)
-            // An element may be an untyped constructor symbol (e.g. a seq-wrapped `nil`
-            // arm of a multivalued `if`) whose type resolveAtom leaves null; treat it as
-            // the generic ATOM element rather than crashing.
+            // An element may be an untyped constructor symbol (a seq-wrapped `nil`): ATOM.
             elementType = unifyType(elementType, it.type ?: GroundedType.ATOM)
         }
         return SeqType(elementType ?: GroundedType.ATOM, expression.position)
@@ -2025,11 +1719,8 @@ class Context private constructor(
         return GroundedType.ANY // FIXME: too narrow, please introduce NUMBER
     }
 
-    // Pick the more specific of two element types when homogenizing the arms of a
-    // multivalued `if`. Atom / ANY are the dynamic "top" — a concrete grounded value
-    // (Int, Double, …) on the other side wins, so a seq-wrapped scalar arm inherits the
-    // real element type of the other (List) arm. Genuinely conflicting concrete types
-    // fall back to unifyType (ANY).
+    // The more specific of two element types (Atom/ANY lose to a concrete type); conflicting
+    // concrete types fall back to unifyType (ANY).
     private fun mostSpecificElementType(a: Atom, b: Atom): Atom = when {
         a == b -> a
         a == GroundedType.ATOM || a == GroundedType.ANY -> b
@@ -2047,15 +1738,9 @@ class Context private constructor(
         systemFunctions[name] ?: resolveUserFunction(name)
 
     /**
-     * Resolve a call head knowing how many arguments the CALL SITE passes. A builtin still wins
-     * a tie, but it no longer wins when it could not serve the call at all: hyperon's
-     * `he_minimalmetta.metta` defines `(= (div $x $y $accum) …)` on top of the grounded `div/2`
-     * and calls the three-argument one, and resolving by name alone handed that call the
-     * builtin, whose arity does not match — so the caller marked the application inert and
-     * `(div 350000 5 0)` never reduced, with no method emitted and no diagnostic.
-     *
-     * Falls back to the by-name answer when neither candidate matches, leaving the existing
-     * arity-mismatch handling (inert application + runtime dispatch) exactly as it was.
+     * Resolve a call head knowing how many arguments the call site passes. A builtin wins a tie,
+     * but not when its arity cannot serve the call: a user `(= (div $x $y $accum) …)` beside the
+     * grounded two-argument `div`. Falls back to the by-name answer when neither arity matches.
      */
     fun resolve(name: String, arity: Int): ResolvedSymbol? {
         val system = systemFunctions[name]
@@ -2073,10 +1758,8 @@ class Context private constructor(
         if (alternatives.isEmpty()) {
             return ResolvedSymbol(primary.toJvm(), primary.arrowType, primary.multivalued)
         }
-        // More than one visible module defines this name: the call answers with the union of
-        // their results, so its type gains a bag and it counts as multivalued from here on
-        // (`MarkMultivaluedFunctionsRewriter` reads `isMultiValued` off the resolved symbol, and
-        // `Expression.type` is stamped from this arrow type).
+        // Several visible modules define this name: the call answers the union of their results,
+        // so it is multivalued and its result type is a bag.
         val arrowType = primary.arrowType?.let {
             ArrowType(it.types.dropLast(1) + SeqType(it.types.last()))
         }
@@ -2085,13 +1768,8 @@ class Context private constructor(
 
     /**
      * The owner a call to [name] links against: the single-owner entry when it is visible here,
-     * otherwise ANY visible owner of that name.
-     *
-     * The fallback matters because `resolvedFunctions` keeps only the LAST module compiled, which
-     * need not be the one in scope: with two modules defining `h`, importing only the other one
-     * left the call inert, since the sole candidate the table offered was invisible. Reached only
-     * under ordered visibility (inside a `!`-run) and only when a second owner exists, so the
-     * one-name-one-method case is untouched.
+     * otherwise any visible owner of that name — `resolvedFunctions` keeps only the last module
+     * compiled, which need not be the one in scope.
      */
     private fun primaryOwner(name: String): SymbolDef? {
         val recorded = resolvedFunctions[name] ?: return null
@@ -2100,23 +1778,15 @@ class Context private constructor(
     }
 
     /**
-     * The OTHER visible modules that define [name] — empty in the ordinary one-name-one-method
-     * case. `import!` copies each module's `(= …)` rules into `&self`, so when two imported
-     * modules both define `dup` the reference interpreter keeps both rules and unions their
-     * answers (f1_imports :114). JeTTa compiles each module separately, so the union has to be
-     * built at the call site out of the several compiled methods.
+     * The other visible modules that define [name] — usually none. When two imported modules
+     * both define `dup`, the reference keeps both rules in `&self` and unions their answers, so
+     * the call site invokes every compiled method.
      *
-     * Deliberately narrow — every condition here is load-bearing:
-     *  - only inside a `!`-run ([visibleOwners] non-null), and only over owners in that run's
-     *    visible set. [isOwnerVisible] is permissive for an owner no `import!` names (the REPL
-     *    compiles every input as its own class, `compileMultipleSources` may be handed unrelated
-     *    files); unioning across those would turn a plain redefinition into non-determinism.
-     *  - the primary owner must be in that set too, for the same reason.
-     *  - identical JVM descriptor, because the union evaluates the arguments ONCE and feeds the
-     *    same values to every owner.
-     *  - scalar owners only: each call contributes one element to the bag. A multivalued owner
-     *    would return a bag of its own, which is a concatenation, not an element.
-     *  - a value to contribute at all, so nothing that returns `void`.
+     * Narrow on purpose:
+     *  - only inside a `!`-run, over owners (primary included) in that run's visible set — not
+     *    the permissive ungated owners of [isOwnerVisible], where a redefinition is not a union;
+     *  - identical JVM descriptor, since the arguments are evaluated once for all owners;
+     *  - scalar, non-void owners only: each contributes one element to the bag.
      */
     private fun visibleAlternativeOwners(name: String, primary: SymbolDef): List<SymbolDef> {
         val visible = visibleOwners ?: return emptyList()
@@ -2136,20 +1806,16 @@ class Context private constructor(
     /**
      * Ordered module visibility — the compile-time twin of the runtime watermark.
      *
-     * A cross-module symbol means nothing until its module has been imported into `&self`, and
-     * `import!` is order-sensitive, so a name that resolves inside one `!`-run need not resolve
-     * inside an earlier one. [visibleOwners] is the set in effect for the definition being
-     * resolved right now; `null` means "unbounded" — every non-run context (an ordinary function,
-     * which is hoisted and resolved at call time, and every caller outside [resolveSource]).
+     * A cross-module name resolves only in `!`-runs after its module's `import!`. This is the set
+     * in effect for the definition being resolved; `null` means unbounded (ordinary functions,
+     * and every caller outside [resolveSource]).
      */
     private var visibleOwners: Set<String>? = null
 
     /**
-     * The modules this source actually names in an `import!`. ONLY these are gated: an owner the
-     * file never imports keeps the permissive pre-existing behaviour, which several other callers
-     * depend on — the REPL compiles each input as its own class, so a function from an earlier
-     * line has a different owner and no import schedule mentions it, and `compileMultipleSources`
-     * may be handed unrelated files that have always seen each other.
+     * The modules this source names in an `import!`; only these are gated. Other owners stay
+     * visible: the REPL compiles each input as its own class, and `compileMultipleSources` may
+     * be handed unrelated files that see each other.
      */
     private var gatedModules: Set<String> = emptySet()
 
@@ -2165,23 +1831,9 @@ class Context private constructor(
             primaryOwner(name) == null
 
     /**
-     * Does the result of the enclosing scope have to be a CONCRETE JVM value, one that an
-     * inert Expression cannot stand in for?
-     *
-     * This gates the "can not resolve symbol" diagnostic on an unresolved application head.
-     * A head with no definition is data in MeTTa — nothing to report — but a declared `Int`
-     * return is an `ireturn`, and handing it a quoted Expression means a VerifyError at load
-     * time instead of a wrong answer. So the message survives exactly where the program is
-     * unrepresentable rather than merely symbolic: `(: bar (-> Int)) (= (bar) (foo 1 2))`
-     * keeps it, while `(: undefined-doc-function-type (-> Expression Type))` returning the
-     * data tuple `(%Undefined%)` (reference `stdlib.metta`) does not.
-     *
-     * The condition this replaces keyed on the enclosing function's PARAMS — some param typed
-     * `Atom`, or a `Match` body. That rested on type erasure rather than on meaning: `Number`,
-     * `Type` and user types are absent from [GroundedType] and erase to `ATOM`, so they were
-     * silently accepted, while `Expression`, `Bool` and `String` — no less data-carrying —
-     * were not. An untyped or `Atom`/`Any`/`Expression`-returning scope is unaffected either
-     * way; it is representable, so it stays silent.
+     * Whether the enclosing scope's result must be a concrete JVM value that an inert Expression
+     * cannot stand in for. Gates the "can not resolve symbol" diagnostic: an undefined head is
+     * data in MeTTa, but `(: bar (-> Int)) (= (bar) (foo 1 2))` cannot represent it.
      */
     private fun demandsGroundedResult(scope: Scope): Boolean =
         when (scope.functionDefinition.returnType) {

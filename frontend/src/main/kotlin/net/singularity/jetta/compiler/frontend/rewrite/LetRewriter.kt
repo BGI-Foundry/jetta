@@ -4,16 +4,12 @@ import net.singularity.jetta.compiler.frontend.ParsedSource
 import net.singularity.jetta.compiler.frontend.ir.*
 
 /**
- * Desugars MeTTa's `let` binding form into a lambda application.
+ * Desugars MeTTa's `let` / `let*` binding forms.
  *
+ * Form 1 (variable LHS) becomes a lambda application:
  *  `(let $var $value $body)`  →  `((\ ($var) $body) $value)`
  *
- * Only Form 1 (variable-LHS) is handled here — the body becomes the lambda
- * body, the value the lambda argument, and the resolver / codegen pipeline
- * then treats it as any other lambda call. Variable type is inferred from
- * `$value`'s type via the existing type-inference logic.
- *
- * Form 2 (pattern-LHS, e.g. `(let (List $t) (get-type ...) $t)`) is lowered onto the
+ * Form 2 (pattern LHS, e.g. `(let (List $t) (get-type ...) $t)`) is lowered onto the
  * runtime `letMatch` helper, which unifies the pattern against each result and applies a
  * lambda over the pattern's variables.
  *
@@ -53,9 +49,8 @@ class LetRewriter : Rewriter {
         val head = expression.atoms[0]
         // quoted data is left as written — a `let` in it is a term, not a binding
         if (expression.atoms.size == 2 && head == PredefinedAtoms.QUOTE) return expression
-        // `let*` — sequential bindings. `(let* (($v1 e1) ($v2 e2) …) body)` desugars to
-        // right-nested `let`s, `(let $v1 e1 (let $v2 e2 … body))`, so each later binding sees
-        // the earlier ones. The nested `let`s are then rewritten to lambdas by the branch below.
+        // `(let* (($v1 e1) ($v2 e2) …) body)` desugars to right-nested `let`s,
+        // `(let $v1 e1 (let $v2 e2 … body))`, so each binding sees the earlier ones.
         if (head is Symbol && head.name == LETSTAR_KEYWORD && expression.atoms.size == 3) {
             val bindings = expression.atoms[1]
             if (bindings is Expression) {
@@ -88,12 +83,9 @@ class LetRewriter : Rewriter {
                     position = expression.position,
                 )
             }
-            // Form 2 — a `(quote $v)` pattern LHS: `(let (quote $v) VAL BODY)` binds `$v` to the
-            // CONTENT of VAL's quote (VAL evaluates to `(quote X)` ⇒ `$v = X`). Lower to Form-1
-            // over the runtime `__unquote` helper: `(let $v (__unquote VAL) BODY)`, then let the
-            // variable-LHS branch above build the lambda. This is what `render` relies on to
-            // peel and recompose quoted sub-programs. (General structural patterns still fall
-            // through — a unify-based follow-up shared with `case`.)
+            // `(let (quote $v) VAL BODY)` binds `$v` to the content of VAL's quote
+            // (VAL = `(quote X)` ⇒ `$v = X`). Lowered to Form 1 over the runtime `__unquote`
+            // helper: `(let $v (__unquote VAL) BODY)`.
             if (lhs is Expression && lhs.atoms.size == 2 && isQuoteHead(lhs.atoms[0]) &&
                 lhs.atoms[1] is Variable
             ) {
@@ -109,37 +101,18 @@ class LetRewriter : Rewriter {
                     )
                 )
             }
-            // Form 2 — a general STRUCTURAL pattern LHS, e.g. `(let (List $t) VAL BODY)`. The
-            // pattern's variables are bound by unifying it against each result of VAL; BODY is
-            // then evaluated with those bindings. Lowered to the runtime `letMatch` helper plus a
-            // lambda over the pattern variables (document order): `(letMatch (List $t) VAL
-            // (\ ($t) BODY))`. `letMatch` unifies, reads the bindings back, and applies the
-            // lambda per result.
+            // A structural pattern LHS, e.g. `(let (List $t) VAL BODY)`, lowers to
+            // `(letMatch (List $t) VAL (\ ($t) BODY))`: `letMatch` unifies the pattern with each
+            // result of VAL and applies the lambda to the bindings, positionally in the document
+            // order [collectPatternVars] produces. Any number of pattern variables is allowed.
             //
-            // ANY number of pattern variables lowers. This used to be capped at one, which left
-            // `(let ($head $tail) (decons-atom $x) …)` — the reference stdlib's dominant shape,
-            // and the whole point of `decons-atom` — falling through to the generic rewrite as an
-            // INERT term: the body was still evaluated (with the pattern variables free, so a
-            // `unify $head …` inside it "succeeded" against an unbound variable) and the `let`
-            // itself survived into the result as data. `letMatch` already binds N variables
-            // positionally in the same document order [collectPatternVars] produces here.
-            //
-            // DIVERGENCE, deliberate: only the PATTERN's variables are bound. A variable on the
-            // VALUE side that unification also binds — `(let ($a $b 3) (1 2 $c) ($a $b $c))`,
-            // where `$c` unifies with `3` — stays free in BODY (corpus `letlet.metta`). Closing
-            // it needs the parameter names threaded from here as data, the way `unify` does
-            // (see JettaProgram.unifyMatch): the runtime cannot collect them from the value,
-            // because by then an in-scope variable has become a VALUE that may itself contain
-            // variables, and picking those up would shift every positional argument. The
-            // reference stdlib always passes a ground value (`(decons-atom $x)`), so nothing
-            // there depends on it.
+            // Divergence: only the pattern's variables are bound. A value-side variable that
+            // unification also binds — `$c` in `(let ($a $b 3) (1 2 $c) ($a $b $c))` — stays free
+            // in BODY; closing it would need the parameter names passed as data, as `unify` does.
             if (lhs is Expression) {
                 val vars = collectPatternVars(lhs)
-                // A GROUND pattern lowers too: `(let (a b) $x $x)` is a test that VAL unifies with
-                // `(a b)`, the body running once per result that does, over a lambda of no
-                // parameters. Left as a call of `let` it reached the reflective reducer, which
-                // looped on it with the library loaded (corpus `types.metta`) and threw an
-                // ArrayStoreException without it.
+                // A ground pattern lowers too: `(let (a b) $x $x)` runs the body (a lambda of no
+                // parameters) once per result of VAL that unifies with `(a b)`.
                 run {
                     val value = rewriteAtom(rawValue)
                     val body = rewriteAtom(rawBody)
@@ -154,7 +127,7 @@ class LetRewriter : Rewriter {
                     )
                 }
             }
-            // Other pattern-LHS forms: fall through to generic rewrite — a unify-based follow-up.
+            // Any other LHS falls through to the generic rewrite.
         }
 
         return Expression(

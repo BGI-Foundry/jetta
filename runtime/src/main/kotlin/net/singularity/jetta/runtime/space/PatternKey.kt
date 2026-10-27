@@ -8,14 +8,12 @@ import net.singularity.jetta.compiler.frontend.ir.Variable
 
 /**
  * Structural map key for a `match` pattern, so [SpaceImpl]'s indexer cache hits for
- * structurally-identical patterns. Needed because `Variable` has only identity equality:
- * an `Expression`-keyed map misses on every variable-bearing pattern (rebuilding its index
- * per query). PatternKey compares by structure — symbols and grounded values by value,
- * variables by NAME, expressions recursively — ignoring type/position/id.
+ * structurally identical patterns (`Variable` has only identity equality). Compares symbols
+ * and grounded values by value, variables by name, expressions recursively; ignores
+ * type/position/id.
  *
- * The hash is computed once at construction in a single tree walk (no intermediate string,
- * unlike an earlier canonical-string key that cost ~12% of a backchain query building and
- * re-hashing the string); [equals] runs the structural compare only on a hash match.
+ * The hash is computed once at construction; [equals] runs the structural compare only on a
+ * hash match.
  */
 internal class PatternKey(val pattern: Expression) {
     private val hash: Int = hashOf(pattern)

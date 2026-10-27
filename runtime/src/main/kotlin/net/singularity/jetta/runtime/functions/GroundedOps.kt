@@ -6,14 +6,10 @@ import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 
 /**
- * Grounded arithmetic/comparison operators as individual static methods, registered in
- * [JettaLinkRegistry] as MethodHandles so an operator applied through a VARIABLE head —
- * `(ev (Bin $op $a $b) …) → ($op (ev $a …) (ev $b …))` with `$op` bound to `+`/`-`/`*` — is
- * dispatched by [JettaCallSite] as ONE indirect MethodHandle call, not a per-call operator
- * switch. Because each operator is its own method the handle points straight at it; P2's
- * polymorphic-inline-cache then pins a call site to the resolved handle and HotSpot inlines
- * the hot operator near-natively (the JSR-292 design — the same machinery user-fn linking and
- * Java lambdas use).
+ * Grounded arithmetic/comparison/boolean operators as individual static methods, registered in
+ * [JettaLinkRegistry] as MethodHandles so an operator applied through a variable head
+ * (`($op a b)` with `$op` bound to `+`) is dispatched by [JettaCallSite] as one indirect
+ * MethodHandle call rather than an operator switch.
  *
  * Each method unwraps its operands from their `Grounded`/`BoundAtom` envelopes to numbers and
  * returns a `Grounded` result (arithmetic) or the `True`/`False` symbol (comparison). A
@@ -43,9 +39,8 @@ object GroundedOps {
     @JvmStatic fun ge(a: Any?, b: Any?): Atom? = compare(a, b) { c -> c >= 0 }
     @JvmStatic fun eq(a: Any?, b: Any?): Atom? = compare(a, b) { c -> c == 0 }
 
-    // Boolean operators, for the same route: `(apply not False)` over `(= (apply $f $x) ($f $x))`
-    // reached `(not False)` through a variable head and stayed inert (corpus `parametric_types`).
-    // A MeTTa boolean is a `Grounded<Boolean>` or the symbol read back from data; either counts.
+    // Boolean operators, e.g. `(not False)` reached through a variable head. A MeTTa boolean is a
+    // `Grounded<Boolean>` or the symbol read back from data; either counts.
     @JvmStatic fun not(a: Any?): Atom? = bool(a)?.let { truth(!it) }
     @JvmStatic fun and(a: Any?, b: Any?): Atom? { val x = bool(a) ?: return null; val y = bool(b) ?: return null; return truth(x && y) }
     @JvmStatic fun or(a: Any?, b: Any?): Atom? { val x = bool(a) ?: return null; val y = bool(b) ?: return null; return truth(x || y) }
@@ -98,18 +93,15 @@ object GroundedOps {
      * Dispatch a binary grounded operator by its surface symbol. Returns the computed
      * `Grounded`/`True`/`False`, or null when [op] is not a grounded operator or an operand
      * is not a number ("not computable" — leave the application inert). Used by the runtime
-     * template reducer ([net.singularity.jetta.runtime.JettaProgram] `reduceGrounded`) so a
-     * match template like `(- $y $x)` evaluates over its match-bound operands regardless of
-     * their static type (the values arrive as `Grounded` numbers at runtime).
+     * template reducer (`JettaProgram.reduceGrounded`) and [TypeEngine], so a template like
+     * `(- $y $x)` evaluates over operands that arrive as `Grounded` numbers at run time.
      */
     @JvmStatic
     fun apply(op: String, a: Any?, b: Any?): Atom? = when (op) {
         "+" -> plus(a, b)
         "-" -> minus(a, b)
         "*" -> times(a, b)
-        // Both surface spellings and their canonical Predefined names (`/`/`div`, `%`/`mod`)
-        // reach here — the lexer emits `%`/`/` while `div`/`mod`/the `%`→mod alias resolve to
-        // the Predefined value. `div` auto-selects int vs double from the operand types.
+        // Both the surface spellings and the canonical Predefined names reach here.
         "/", "div" -> div(a, b)
         "%", "mod" -> mod(a, b)
         "<" -> lt(a, b)

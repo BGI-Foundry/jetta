@@ -5,11 +5,10 @@ data class MatchBranch(
     val body: Atom,
     val destructuredBindings: List<DestructureBinding> = emptyList(),
     /**
-     * Ordered-top-level source ordinal of the `=` rule this branch came from — its position among
-     * `&self` facts (== runtime storeIndex). `-1` means "always visible" (no guard): either no
-     * `!`-run precedes the rule, or the branch is not a top-level rule (let/lambda/case). When
-     * `>= 0`, codegen emits a per-branch visibility guard against `JettaProgram.currentWatermark`
-     * so the clause is skipped for a run declared above the rule (hyperon interleaved semantics).
+     * Position among `&self` facts (== runtime storeIndex) of the `=` rule this branch came from;
+     * `-1` means always visible (no `!`-run precedes the rule, or not a top-level rule). When
+     * `>= 0`, codegen guards the branch against `JettaProgram.currentWatermark`, so a run declared
+     * above the rule does not see it, as in hyperon.
      */
     val sourceOrdinal: Int = -1,
 )

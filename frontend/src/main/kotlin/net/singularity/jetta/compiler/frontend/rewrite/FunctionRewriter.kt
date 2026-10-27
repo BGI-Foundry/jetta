@@ -18,17 +18,13 @@ class FunctionRewriter(
      */
     private val ownAtomsCollector: MutableList<Expression>? = null,
     /**
-     * Whether [name] names a reducible call — a system builtin (`add-atom`, `remove-atom`,
-     * …) or an already-registered external/imported function — as opposed to a data
-     * constructor. User `=`-functions are tracked locally in [patterns]; this predicate
-     * covers the calls the rewriter can't see there. Used by [rewriteMatchCall] to decide
-     * whether a `match` template must be reduced per binding (a template that CONTAINS such
-     * a call, e.g. `((add-atom …) (remove-atom …))`) rather than quoted as inert data.
+     * Whether [name] names a reducible call — a system builtin (`add-atom`, `remove-atom`, …)
+     * or an already-registered external/imported function — as opposed to a data constructor.
+     * User `=`-functions are tracked locally in [patterns]. Decides, e.g., whether a `match`
+     * template containing such a call is reduced per binding rather than quoted as data.
      *
-     * Backed by `Context.resolve` at the call sites: system functions are registered before
-     * any rewriting, and imported-module functions before user sources are rewritten, so the
-     * predicate is populated when it matters. Defaults to a no-op (tests/REPL that don't wire
-     * it keep the pre-existing quote-the-template behaviour).
+     * Backed by `Context.resolve`: system and imported functions are registered before user
+     * sources are rewritten. Defaults to `false` (tests/REPL), which quotes templates.
      */
     private val isReducibleName: (String) -> Boolean = { false },
     /**
@@ -41,13 +37,10 @@ class FunctionRewriter(
     private val typeInfo = mutableMapOf<String, Atom>()
 
     /**
-     * Per function, the parameter indices its `(: f (-> …))` declaration writes LITERALLY as `Atom`
-     * — hyperon's meta-type annotation, which says "hand this argument over as the TERM, do not
-     * reduce it". The distinction is invisible in [typeInfo] because `asType()` erases every type it
-     * does not know (`Number`, `Nat`, a user type) to `Atom` too, and reducing is right for those;
-     * so it has to be read off the declaration as written. Travels to codegen via
-     * `FunctionDefinition.declaredAtomParams` → `JvmMethod.templateAtomParams`, which holds the
-     * argument only when it is a template — see that field for why.
+     * Per function, the parameter indices its `(: f (-> …))` declaration writes literally as `Atom`
+     * — hyperon's meta-type for "pass the term, do not reduce it". Read off the declaration because
+     * `asType()` also erases unknown types (`Number`, a user type) to `Atom` in [typeInfo].
+     * Travels to codegen via `FunctionDefinition.declaredAtomParams` → `JvmMethod.templateAtomParams`.
      */
     private val literalAtomParams = mutableMapOf<String, Set<Int>>()
 
@@ -60,12 +53,11 @@ class FunctionRewriter(
     private val patterns = mutableMapOf<String, MutableList<Pattern>>()
     private val runs = mutableListOf<Atom>()
 
-    // Ordered top-level semantics (Approach 2, "space-query watermark"). Facts are added to the
-    // space in source order (one [addAsFact] per top-level form), so [factCount] at the moment a
-    // `!`-run is seen is exactly the count of facts declared ABOVE it. [runWatermarks] records that
-    // per run (parallel to [runs]); [mkMain] emits a `set-watermark!` step before each run whose
-    // watermark is short of the total, so at runtime `get-type`/`get-doc`/`typeCheckError` see only
-    // the visible prefix. See `docs/specs/ordered_top_level_semantics_plan.md`.
+    // Ordered top-level semantics ("space-query watermark"). Facts are added in source order, so
+    // [factCount] when a `!`-run is seen is the count of facts declared above it. [runWatermarks]
+    // records that per run (parallel to [runs]); [mkMain] emits `set-watermark!` before each run
+    // whose watermark is short of the total, so runtime space queries see only the visible prefix.
+    // See `docs/specs/ordered_top_level_semantics_plan.md`.
     private var factCount = 0
     private val runWatermarks = mutableListOf<Int>()
 
@@ -79,10 +71,7 @@ class FunctionRewriter(
      * Heads whose `=` rules an `add-atom` stores or a `remove-atom` drops — at top level or inside a
      * function — so what they answer is decided by the space at run time, not by compiled code.
      * A call to one is wrapped in `(__reduce …)` (see `JettaProgram.__reduce`), which asks the
-     * space when the call runs: before this, `!(add-atom &self (= (g $x $y) (+ $x $y)))` followed
-     * by `(g 3 4)` compiled the call as the data `(g 3 4)`. A head defined at top level, or by a
-     * builtin or a linked module, is excluded; empty in a file that writes no such rule, so
-     * nothing else changes.
+     * space when the call runs. Heads defined by a builtin or a linked module are excluded.
      */
     private var dynamicHeads = emptySet<String>()
 
@@ -133,9 +122,8 @@ class FunctionRewriter(
             }
         }
         declaredHeads = declared
-        // A head this file ALSO defines is included: its rules are space atoms like any other, so
-        // one added or removed at run time changes what it answers — `(= (color) red)` then
-        // `!(add-atom &self (= (color) blue))` makes `(color)` answer both (h11, corpus selfprog).
+        // A head this file also defines is included: `(= (color) red)` then
+        // `!(add-atom &self (= (color) blue))` makes `(color)` answer both.
         return nested.filterTo(mutableSetOf()) { !isReducibleName(it) }
     }
 
@@ -157,9 +145,7 @@ class FunctionRewriter(
     /**
      * A non-linear pattern repeats a variable across argument positions, e.g.
      * `(= (eq $x $x) T)`. Such a clause only matches when those positions are equal,
-     * so it must compile through the guarded [Match] path (a `$x == $x` condition),
-     * not the unconditional direct-call path — otherwise the guard is dropped and the
-     * function returns its body for *any* arguments.
+     * so it must compile through the guarded [Match] path, not the unconditional direct call.
      */
     private fun hasRepeatedVariables(pattern: Expression): Boolean {
         val names = pattern.atoms.drop(1).filterIsInstance<Variable>().map { it.name }
@@ -295,16 +281,10 @@ class FunctionRewriter(
                 else -> { /* constant — nothing to rename */ }
             }
         }
-        // Alpha-rename clause-local (body-only) variables — those NOT bound by this
-        // clause's pattern/params — with a per-branch-unique suffix. Independent
-        // clauses of one function routinely reuse a name (two `(= (make $x) … $y …)`
-        // rules both writing `$y`); the runtime Matcher keys bindings by NAME, so a
-        // binding propagated out of one clause's branch would otherwise poison a
-        // sibling clause's free `$y`. Unique names give each clause-scope its own
-        // variable identity — which also keeps per-branch binding snapshots
-        // independent, the basis for parallel/distributed non-determinism. Pattern
-        // variables keep their name (they are the call interface — incoming bindings
-        // a caller passes in and reads back, e.g. `$x` in `(deduce (… $x))`).
+        // Alpha-rename body-only variables with a per-branch suffix. The Matcher keys bindings
+        // by NAME, so a `$y` bound in one clause would otherwise leak into a sibling clause's
+        // free `$y`. Pattern variables keep their names: they are the call interface, bindings
+        // a caller passes in and reads back (`$x` in `(deduce (… $x))`).
         val bodyVars = mutableSetOf<String>()
         collectVariableNames(pattern.value, bodyVars)
         bodyVars.forEach { name ->
@@ -375,32 +355,23 @@ class FunctionRewriter(
     }
 
     /**
-     * Hand a META-typed argument over as the TERM, and evaluate it where the body needs its value —
-     * hyperon's semantics, at no cost to a function that does not ask for it.
+     * Pass a meta-typed argument as the TERM and evaluate it where the body needs its value.
      *
-     * The reference passes an argument whose parameter is declared `Expression` or `Atom` without
-     * evaluating it, substitutes it into the rule's body, and evaluates that body — so the term is
-     * reduced exactly where it lands in a value position, and left alone where it lands in a
-     * position that takes a term: an inert parameter of the callee, a `quote`, or the result of a
-     * function whose own result type is `Atom` (measured on `metta-repl`: `(: q (-> Atom Atom))
-     * (= (q $x) $x) !(q (+ 1 2))` answers `(+ 1 2)`, `(wu1 (+ 2 4) (+ 4 2))` over
-     * `(= (wu1 $a $b) (42 $a $b))` answers `(42 6 6)`, and `(-> Expression Number)` over
-     * `(+ $x 1)` answers 4). A compiled body is the same program with the substitution done by
-     * the JVM, so the rewrite is local: each VALUE occurrence of a held parameter becomes
-     * `(__force $x)` (see `JettaProgram.__force`), every other occurrence is left as it is, and
-     * `Context` makes the parameter inert so the call site passes the term.
+     * The reference substitutes an argument whose parameter is declared `Expression` or `Atom`
+     * unevaluated into the body, so it is reduced in a value position and left alone in a term
+     * position: an inert parameter of the callee, a `quote`, or the result of an `Atom`-result
+     * function (`(: q (-> Atom Atom)) (= (q $x) $x) !(q (+ 1 2))` answers `(+ 1 2)`). Here each
+     * VALUE occurrence of a held parameter becomes `(__force $x)` (see `JettaProgram.__force`),
+     * other occurrences stay, and `Context` makes the parameter inert so the call site passes the term.
      *
      * Which parameters are held, per function:
-     *  * `Expression` — always, when no clause destructures it. Evaluating it at the call site is
-     *    not merely early, it is a type error: `(+ 4 2)` becomes a number where the descriptor
-     *    wants an `Expression`, and the class does not verify.
-     *  * `Atom` — only when some occurrence really is a TERM position. One used only as a value has
-     *    nothing to gain but laziness, and keeps the compiled eager path at the call site and the
-     *    `templateAtomParams` rule that goes with it.
+     *  * `Expression` — always, unless a clause destructures it: evaluating it at the call site
+     *    would put a number where the descriptor wants an `Expression`.
+     *  * `Atom` — only when some occurrence is a term position; otherwise the eager path is kept.
      *
-     * A parameter some clause destructures or repeats is matched structurally, which is the
-     * existing path. One that reaches a form binding variables in a pattern (`match`, `unify`, …)
-     * is left alone too: a `(__force …)` inside a pattern would be a different pattern.
+     * A parameter some clause destructures or repeats is matched structurally instead. One that
+     * reaches a pattern-binding form (`match`, `unify`, …) is left alone: a `(__force …)` inside a
+     * pattern would be a different pattern.
      */
     private fun holdMetaParams(): Map<String, Set<Int>> {
         // Without the runtime's `__force` registered (a bare resolver in a test) nothing can
@@ -422,8 +393,7 @@ class FunctionRewriter(
                 val value = walkMetaUses(clause.value, true, atomResult, held) { v, isTerm ->
                     if (!isTerm && v.name in forced) Expression(Symbol(Predefined.FORCE), v) else v
                 }
-                // A forced value is a bag, so a `superpose` tuple holding one is a union now — the
-                // rewrite `rewriteExpression` gives a tuple of calls, applied after the fact.
+                // A forced value is a bag, so a `superpose` tuple holding one becomes a union.
                 clause.copy(value = unionSuperposeDeep(value))
             }
         }
@@ -431,19 +401,15 @@ class FunctionRewriter(
     }
 
     /**
-     * A function declaring its result literally `Atom` answers its body SUBSTITUTED, not reduced:
+     * A function declaring its result literally `Atom` answers its body substituted, not reduced:
      * `(: q3 (-> Atom Atom)) (= (q3 $x) (foo (+ 1 1) $x))` gives `(foo (+ 1 1) (+ 1 2))` for
-     * `(q3 (+ 1 2))` at the reference. So the body is the quoted term as written — the parameters
-     * are still values in it, evaluated or held by their own declared types.
+     * `(q3 (+ 1 2))` at the reference. So the body becomes the quoted term as written; parameters
+     * in it are still evaluated or held by their own declared types.
      *
-     * Not for a body written in minimal MeTTa (`function`/`chain`/`eval`/`return`/`metta`): the
-     * reference steps those afterwards, and we have no stepping, so their full evaluation stands in
-     * for it. Every `Atom`-result function of the standard library is of that kind.
-     *
-     * Nor, for now, where the template could not be the answer: a function whose result is a BAG
-     * (annotated multivalued, or clauses that overlap — the branches still return one bag), or one
-     * taking a function-typed parameter, whose value is a compiled lambda and not yet storable
-     * as data (the reference answers `(inc 3)` for `(apply-it inc 3)`). Those still reduce.
+     * Excluded, and still reduced: a minimal-MeTTa body (`function`/`chain`/`eval`/`return`/`metta`
+     * — the reference steps those afterwards, and full evaluation stands in for the stepping), a
+     * multivalued function (annotated or overlapping clauses), and one with a function-typed
+     * parameter, whose compiled-lambda value is not storable as data.
      */
     private fun templateAtomResultBodies() {
         for (name in literalAtomResults) {
@@ -565,9 +531,8 @@ class FunctionRewriter(
     }
 
     private fun mkFunctions(): List<Atom> {
-        // A head whose rules change at run time is not compiled: what it answers is the space's
-        // business, and a compiled copy would answer the file's rules only. Its rules stay facts,
-        // and every call to it is a `__reduce` — see [dynamicHeads].
+        // A head whose rules change at run time is not compiled: its rules stay facts and every
+        // call to it is a `__reduce` — see [dynamicHeads].
         dynamicHeads.forEach { patterns.remove(it) }
         templateAtomResultBodies()
         val held = holdMetaParams()
@@ -591,30 +556,15 @@ class FunctionRewriter(
                 val arrowType = typeInfo[name] as? ArrowType
                 val params = mkFormalParams(list[0].pattern)
                 // A multi-clause (or constant-guarded) function compiles to a Match. It is
-                // STRUCTURALLY multivalued only when two clause heads can match the same
-                // input (overlapping patterns) — then reducing `(f a…)` yields several
-                // results. When the clauses are provably mutually exclusive, at most one
-                // branch matches, so the Match is single-valued at the match level; any
-                // remaining multivaluedness comes solely from the bodies (a `superpose` /
-                // `match` / multivalued-callee), which MarkMultivaluedFunctionsRewriter
-                // detects post-resolve and propagates. Only seed the annotation for the
-                // genuinely non-deterministic (overlapping) case; an exclusive Match then
-                // compiles to fast scalar dispatch (see FunctionEmitter.emitScalarMatch).
+                // structurally multivalued only when two clause heads can match the same input;
+                // multivaluedness from the bodies is found later by
+                // MarkMultivaluedFunctionsRewriter. An exclusive Match compiles to scalar
+                // dispatch (FunctionEmitter.emitScalarMatch).
                 //
-                // Beyond overlap, an Atom-returning function must ALSO stay multivalued when
-                // it is called RELATIONALLY — some call site passes a FREE (unbound) variable
-                // argument (b2/b4 backchaining `(prevents (making $y) …)`). A free-var arg
-                // cannot be bound by the compiled ==-dispatch, so reduction must fall to the
-                // space-unification path (JettaCallSite.reduceOrInert) that ONLY the
-                // multivalued Match provides; the scalar fallback (nonReduced) merely returns
-                // the inert form. A function whose args are always ground/bound is FUNCTIONAL
-                // (0-or-1 result: d, ev, lookup, a `(f X)/(f Y)` symbol mapper) and compiles
-                // to scalar dispatch even when it returns an Atom. A grounded-VALUE return
-                // (Int/Double/Bool/…) is always scalar-eligible regardless — an Int can never
-                // be a free-var query result, so it never needs reduceOrInert. This subsumes
-                // and widens the old grounded-value-only gate: it additionally frees the
-                // symbolic differentiator `d`, whose recursion `(d $a)`/`(d $b)` only ever
-                // passes pattern-bound (ground) arguments. See computeRelationalCallees.
+                // A non-grounded-value function called RELATIONALLY — some call site passes a
+                // free variable, e.g. `(prevents (making $y) …)` — also stays multivalued: only
+                // the multivalued Match reaches the space-unification path
+                // (JettaCallSite.reduceOrInert) that can bind it. See computeRelationalCallees.
                 if (!clausesAreMutuallyExclusive(list) ||
                     (!returnsGroundedValue(arrowType) && name in relationalCallees)
                 ) {
@@ -643,20 +593,14 @@ class FunctionRewriter(
     }
 
     /**
-     * Whole-program set of function names that are ever called RELATIONALLY — i.e. some
-     * call site anywhere passes an argument that carries a FREE (unbound) variable. Such
-     * a call needs the space-unification fallback ([reduceOrInert]) to bind the free var,
-     * which only the multivalued Match code path emits; so a relational callee must NOT be
-     * de-marked into scalar dispatch.
+     * Whole-program set of function names ever called RELATIONALLY — some call site passes an
+     * argument carrying a free (unbound) variable. Such a call needs the space-unification
+     * fallback (`JettaCallSite.reduceOrInert`), which only the multivalued Match emits, so a
+     * relational callee must not become scalar dispatch.
      *
-     * Soundness by over-approximation toward "relational": the bound set at a call site is
-     * just the enclosing clause's LHS pattern variables (top-level runs bind nothing), and
-     * ANY free variable appearing anywhere inside an argument — even nested under a
-     * reducible sub-call — counts. Both choices can only ADD names to the set, i.e. keep a
-     * function multivalued. That is the safe direction: a functional fn mis-flagged
-     * relational merely misses the scalar optimization, whereas a relational fn mis-flagged
-     * functional would lose reduceOrInert and reduce incorrectly. A function is freed to
-     * scalar only when NO call site can pass it a free var (d/ev/lookup/fib).
+     * Over-approximates toward relational, the safe direction: the bound set at a call site is
+     * just the enclosing clause's pattern variables (plus `let` bindings; runs bind nothing), and
+     * any free variable anywhere inside an argument counts.
      */
     private fun computeRelationalCallees(): Set<String> {
         val relational = mutableSetOf<String>()
@@ -664,12 +608,9 @@ class FunctionRewriter(
         fun walk(atom: Atom, bound: Set<String>) {
             if (atom !is Expression) return
             val head = atom.atoms.firstOrNull()
-            // `let`/`let*` introduce variables that are NOT pattern parameters but ARE bound in
-            // the body. Extend `bound` for the appropriate sub-walk so a callee applied to a
-            // let-bound variable — `(let $e (gen $d) … (render $e) …)` — is not falsely seen as
-            // relational (which would wrongly mark it @multivalued). Handles the `(quote $v)`
-            // pattern LHS too (its variable is bound in the body). Runs before LetRewriter, so
-            // `let`/`let*` are still literal here.
+            // `let`/`let*` variables are bound in the body, so `(render $e)` in
+            // `(let $e (gen $d) … (render $e) …)` is not relational. Runs before LetRewriter,
+            // so `let`/`let*` are still literal here.
             if (head is Symbol && head.name == "let" && atom.atoms.size == 4) {
                 walk(atom.atoms[2], bound)
                 walk(atom.atoms[3], bound + collectVariableNames(atom.atoms[1]))
@@ -695,19 +636,9 @@ class FunctionRewriter(
             atom.atoms.forEach { walk(it, bound) }
         }
 
-        // Interprocedural fixpoint. A call site passing a FREE variable seeds its callee
-        // relational (the base case). But relational-ness must then PROPAGATE down the call
-        // chain: once F is known relational, a caller can pass a free var into any of F's
-        // clause-pattern parameters, so those params are themselves possibly-free — walking
-        // F's body with them treated as free flags every callee F applies to a term
-        // containing one. This is what reaches `(croaks $x)` three calls below a top-level
-        // `(green $x)`: green → frog → croaks, each hop widening the free set. Iterate until
-        // the set stops growing (monotone, so it terminates in ≤ |functions| passes).
-        //
-        // Still an over-approximation toward relational (the safe direction — see the doc
-        // above): a relational F's params are ALL treated as free even when some are always
-        // ground, and a function is freed to scalar only when NO caller can pass any of its
-        // args a free var (d/ev/lookup/fib stay scalar — never seeded).
+        // Interprocedural fixpoint: once F is relational, all of F's parameters may be free, so
+        // F's body is walked with nothing bound — `(green $x)` → frog → `(croaks $x)` makes
+        // each callee relational in turn. Monotone, so it terminates.
         do {
             val before = relational.size
             patterns.forEach { (name, list) ->
@@ -730,9 +661,8 @@ class FunctionRewriter(
 
     /**
      * True when the function's declared return type is a grounded VALUE (Int/Double/Bool/
-     * Long/String) — a computational function that can go the scalar dispatch path. Null
-     * (untyped) or a symbolic/reference return (Atom, a data type) keeps the safe
-     * multivalued default. Inlines the value-type set to avoid a backend dependency.
+     * Long/String). Untyped or symbolic returns keep the multivalued default. The value-type
+     * set is inlined to avoid a backend dependency.
      */
     private fun returnsGroundedValue(arrowType: ArrowType?): Boolean =
         when (arrowType?.types?.lastOrNull()) {
@@ -795,11 +725,9 @@ class FunctionRewriter(
 
     private fun mkMain(): List<Atom> {
         val result = mutableListOf<Atom>()
-        // Ordered top-level semantics: interleave a `set-watermark!` step before each run whose
-        // visible-fact prefix is short of the total. A run seeing every fact needs no cutoff
-        // (`-1` = "no filtering"), and we only emit when the cutoff CHANGES from the previous run
-        // (init state is -1), so the common facts-then-runs shape emits nothing and `__main` stays
-        // byte-identical to before. See `docs/specs/ordered_top_level_semantics_plan.md`.
+        // Emit a `set-watermark!` step only where the cutoff changes from the previous run
+        // (`-1` = no filtering, also the initial state), so the common facts-then-runs shape
+        // emits nothing. See `docs/specs/ordered_top_level_semantics_plan.md`.
         val total = factCount
         val mainBody = mutableListOf<Atom>()
         var lastEmitted = -1
@@ -840,31 +768,17 @@ class FunctionRewriter(
     private fun mkArrow(expression: Expression): Atom {
         val components = expression.atoms.drop(1).map {
             when {
-                // A nested ARROW is a function type and folds into an inner `ArrowType`. Anything
-                // else parenthesised in a type position is a type APPLICATION — `($F $a)`,
-                // `(Pair $a $b)`, `(List $a)` — and is left as it is, for `asType` to erase to
-                // `Atom` like every other user-defined type. Reading one as an arrow (dropping its
-                // head and taking the rest as the arrow's components) is what made
-                // `(: fmap (-> (-> $a $b) ($F $a) ($F $b)))` promise a FUNCTION for its second
-                // parameter and for its result: `($F $a)` became `(-> Atom)`, and since every
-                // `ArrowType` compiles to a `JettaFunction` — an INTERFACE, which the verifier does
-                // not check — the caller's `(Something 5)` travelled into that slot unchallenged
-                // and the multivalued lift cast it: `Expression cannot be cast to JettaFunction`
-                // inside `simpleMap`.
+                // A nested arrow is a function type and folds into an inner `ArrowType`. Any other
+                // parenthesised type — `($F $a)`, `(Pair $a $b)` — is a type application, left for
+                // `asType` to erase to `Atom`; it must not be read as a function type.
                 it is Expression && it.isArrow() -> mkArrow(it)
                 else -> it
             }
         }
-        // `(->)` — an arrow with NO components — is hyperon's UNIT type, the return the reference
-        // stdlib declares for its side-effecting entries (`(: add-atoms (-> SpaceType Expression
-        // (->)))`, `assert`, `add-reducts`). It is not a function type: every `ArrowType` compiles
-        // to a `JettaFunction` (see `ArrowType.descriptor`), so `add-atoms` promised to return one
-        // and its `map?` lift then tried to cast the `()` it actually returns —
-        // `ClassCastException: Expression cannot be cast to JettaFunction` inside `simpleMap`.
-        //
-        // ATOM rather than UNIT, following `println!`: the unit VALUE is the expression `()`, and a
-        // genuinely void return breaks as soon as such a call sits in a `let` (it reaches
-        // `boxIfNeeded(Unit)` and crashes the compiler).
+        // `(->)` — an arrow with no components — is hyperon's unit type, e.g.
+        // `(: add-atoms (-> SpaceType Expression (->)))`; not a function type. It maps to ATOM
+        // rather than UNIT, like `println!`: the unit value is the expression `()`, and a void
+        // return cannot be bound by a `let`.
         if (components.isEmpty()) return GroundedType.ATOM
         return ArrowType(components)
     }
@@ -874,17 +788,13 @@ class FunctionRewriter(
     private fun Expression.isArrow(): Boolean =
         atoms.firstOrNull().let { it is Special && it.value == Predefined.ARROW }
 
-    // Head symbols that arrive as ordinary IDENTs (not dedicated operator tokens like
-    // `+`/`*`) and must be promoted to their Special form. Aliases map an alternate
-    // surface spelling to a canonical Predefined name — hyperon writes modulo as `%`,
-    // which the lexer sees as an IDENT rather than a token.
-    /** hyperon's minimal-MeTTa sequencing primitive; rewritten onto `let` (see below). */
+    /** hyperon's minimal-MeTTa sequencing primitive; rewritten onto `let`. */
     private val CHAIN_KEYWORD = "chain"
 
     /**
      * minimal MeTTa's explicit evaluation bracket. `(function X)` reduces X one step at a time
-     * until it becomes `(return $v)`, and yields that `$v`. Both halves are rewritten away — see
-     * the identity rewrite below.
+     * until it becomes `(return $v)`, and yields that `$v`. Both halves are rewritten away
+     * (to identity).
      */
     private val FUNCTION_KEYWORD = "function"
     private val RETURN_KEYWORD = "return"
@@ -912,16 +822,17 @@ class FunctionRewriter(
     /** The JIT-eval primitive, used to run an atom a program built at run time. */
     private val EVAL_KEYWORD = "eval"
 
+    // Head symbols that arrive as ordinary IDENTs (not dedicated operator tokens like
+    // `+`/`*`) and must be promoted to their Special form. Aliases map an alternate
+    // surface spelling to a canonical Predefined name — hyperon writes modulo as `%`,
+    // which the lexer sees as an IDENT rather than a token.
     private val specialAliases = mapOf(
         "%" to Predefined.MOD
     )
 
     private val specials = listOf(
-        // A user-written `quote` must become the SPECIAL form, not stay a Symbol. Internally
-        // generated quotes are already `PredefinedAtoms.QUOTE` (a Special) and every pass keys
-        // off that; a Symbol head instead fell through to the unresolved-head path, which is the
-        // DATA-CONSTRUCTOR path — and a data constructor evaluates its arguments in applicative
-        // order. So `(quote (+ 1 2))` reduced to `(quote 3)`, exactly what quoting must prevent.
+        // A user-written `quote` must become the Special form every pass keys off; as a Symbol
+        // head it would be a data constructor, whose arguments are evaluated.
         Predefined.QUOTE,
         Predefined.DIV,
         Predefined.MOD,
@@ -972,25 +883,14 @@ class FunctionRewriter(
             }
         }
 
-        // Chained `match` — the template of an outer `match` is itself a `match` call.
-        // The user writes the chain expecting the inner match to be EVALUATED for each
-        // result of the outer one (with the outer's bindings live), as in
+        // Chained `match` — the template is itself a `match`, evaluated per outer result:
         //
         //   (match &self (:= (S K K x) $r)
         //     (match &self (:= $r $r2) $r2))
-        //                            ; expected: (x)
         //
-        // The default `quote(template)` path would treat the inner match as data and
-        // return it unreduced — `(match &self (: = (K x (K x)) $r2) $r2)`.
-        //
-        // Rewrite as a flat-map: the outer match yields each binding of the shared
-        // variable (here `$r`), and the lambda runs the (recursively-rewritten) inner
-        // match for each binding. `$r` becomes a real lambda parameter, so references
-        // inside the inner pattern's `quote` see the right value at runtime.
-        //
-        // Restriction: exactly one variable shared between outer pattern and inner
-        // template. Multi-variable chaining would need either `matchEval` (binding
-        // stack via BoundAtom) or a multi-arg lambda; defer until a test needs it.
+        // Rewritten as a flat-map: the outer match yields each binding of the shared variable
+        // (`$r`), which becomes the lambda parameter of the recursively-rewritten inner match.
+        // Only exactly one shared variable is handled.
         if (isMatchCall(template)) {
             val innerMatch = template as Expression
             val outerPattern = expression.atoms[2]
@@ -1017,25 +917,13 @@ class FunctionRewriter(
             }
         }
 
-        // Compound template containing a NESTED function call, e.g. `explain` clause 2:
+        // A template with one nested call inside a data tuple:
         //   (match &self (Implication $a (Evaluation ($P $x))) (($P $x) proven by (explain $a)))
-        // The whole-template single-call path above only fires when the template IS the
-        // call. Here the call `(explain $a)` is buried inside a data tuple. Quoting the
-        // whole template (the default below) makes the nested call inert data that never
-        // reduces — `(explain X)` then returns the SHALLOW `(… proven by (explain …))`.
-        //
-        // Lift the call explicitly, mirroring the late non-determinism hoisting:
+        // The call is lifted:
         //   flat-map? (\ $a. map? (\ $r. (($P $x) proven by $r))  (explain $a))
         //             (match &self <pattern> (quote $a))
-        // i.e. the outer match drives `$a` (the single match-bound variable the call
-        // depends on); the inner `map?` evaluates `(explain $a)` as a REAL call and splices
-        // each result `$r` back into the data tuple. Remaining template variables resolve as
-        // before (function params / destructured locals captured into the lambdas).
-        //
-        // Restrictions (else fall through to quote — no behaviour change): exactly ONE
-        // nested call, depending on exactly ONE match-bound variable. Multiple calls or
-        // drive-vars would need multi-arg lambdas / tuple-returning match (same deferral as
-        // the chained-match path above).
+        // so the outer match drives `$a` and each result `$r` is spliced back into the tuple.
+        // Only one nested call, depending on exactly one match-bound variable.
         if (template is Expression) {
             val nestedCalls = collectNestedFunctionCalls(template)
             if (nestedCalls.size == 1) {
@@ -1043,11 +931,7 @@ class FunctionRewriter(
                 val callName = (call.atoms[0] as? Symbol)?.name
                 val matchVars = collectVariableNames(expression.atoms[2])
                 val callVars = collectVariableNames(call).intersect(matchVars)
-                // Only lift MULTIVALUED nested calls. The lift wraps the call in
-                // map?/flat-map?, which require it to return a List; a single-valued call
-                // returns a scalar (→ ClassCast at runtime). For single-valued nested
-                // calls fall through to quote — the same shallow behaviour as before this
-                // change, so no regression.
+                // Only a multivalued call is lifted: map?/flat-map? need it to return a List.
                 if (callName != null && callVars.size == 1 && isMultivaluedFunction(callName)) {
                     val driveVar = Variable(callVars.first())
                     val resultVar = Variable("__matchEvalRes")
@@ -1076,28 +960,15 @@ class FunctionRewriter(
             }
         }
 
-        // A template whose nested CALLS are written over the match's OWN pattern variables, and
-        // which the single-call lift above declined — c3's Implication rule,
+        // A template whose user-function calls are over the match's own pattern variables:
         //
         //   (match &self (.tv (Implication $y $x) (stv $s $c))
         //     (stv (* $s (s-tv (TV $y))) (* $c (c-tv (TV $y)))))
         //
-        // four calls over three pattern variables. No single lift drives that, and the general
-        // `__matchTmpl` path below cannot either: it compiles the template as a lambda, and a
-        // pattern variable is CAPTURED into that lambda when it is created — before the match has
-        // run. So `(TV $y)` was compiled with `$y` unbound and answered with every `.tv` fact in
-        // the space, while `$s` and `$c` were substituted only at the very end, into a term whose
-        // arithmetic had long since been frozen as data: `(stv (* 0.8 (s-tv <the whole store>)) …)`.
-        //
-        // Substituting first and reducing after turns it into ordinary ground evaluation, which is
-        // what `matchReduceTemplate` does — one applicative walk per match, arguments before
-        // heads. A data constructor has neither a rule nor a registry entry, so the parts of the
-        // template that are data stay exactly as written.
-        //
-        // Narrow deliberately: only USER function calls count (`isFunctionCall` reads `patterns`),
-        // so a template built of system calls — `(add-atom &self (foo $x))`, the `hide` idiom —
-        // keeps the lambda path below, where their own runtime `resolveDeep` substitutes the
-        // bindings.
+        // The lambda path below cannot serve it: a pattern variable is captured into the lambda
+        // when it is created, before the match has run. `matchReduceTemplate` substitutes first
+        // and then reduces applicatively; data parts stay as written. Only user calls count
+        // (`isFunctionCall` reads `patterns`); system-call templates keep the lambda path.
         if (template is Expression) {
             val nestedCalls = collectNestedFunctionCalls(template)
             val matchVars = collectVariableNames(expression.atoms[2])
@@ -1116,18 +987,11 @@ class FunctionRewriter(
             }
         }
 
-        // General case: the template CONTAINS a reducible call (a system builtin such as
-        // add-atom/remove-atom, a user function, or an imported one) but is not one of the
-        // specific single-call shapes handled above — e.g. a tuple of side-effecting calls
-        // `((add-atom …) (remove-atom …))`, the body of the `hide` idiom, or a lone system
-        // call `(add-atom …)` (the whole-template case above only catches USER calls, which
-        // are the only ones in `patterns`). Quoting it (the default below) would leave those
-        // calls inert. Instead evaluate the template once per match binding: the outer match
-        // installs every pattern-variable binding (its BoundAtom snapshot flows into the
-        // Matcher via flat-map?'s unwrap), and the lambda body — the template — reduces with
-        // its free variables resolved from those bindings. Reducible sub-calls run (see
-        // FunctionEmitter's evalCalls path); genuine data stays inert. The lambda parameter
-        // is a throwaway: the pattern vars flow through the binding stack, not the argument.
+        // General case: the template contains a reducible call (builtin, user or imported),
+        // e.g. `((add-atom …) (remove-atom …))`. It is evaluated once per match binding: the
+        // match's BoundAtom snapshot installs the pattern-variable bindings, and the template
+        // reduces with its free variables resolved from them. The lambda parameter is a
+        // throwaway: the pattern variables flow through the binding stack.
         if (templateHasReducibleCall(template)) {
             val throwaway = Variable("__matchTmpl")
             val matchCall = expression.copy(
@@ -1144,19 +1008,13 @@ class FunctionRewriter(
                 rewriteAtom(template),
                 position = expression.position
             )
-            // map?, not flat-map?: the lambda reduces the template to ONE value per binding
-            // (the substituted template — for `hide` a discarded unit tuple), so results are
-            // collected 1:1 with matches. flat-map? would require the lambda to return a List
-            // to flatten and ClassCasts on the scalar template value.
+            // map?, not flat-map?: the lambda yields ONE value per binding, not a List.
             return Expression(Special(Predefined.MAP_), lambda, matchCall)
         }
 
-        // Grounded-operator template, e.g. `(match &kb (, …) (- $y $x))`. `match` substitutes
-        // the bindings into the template — `(- 1.5 0.7)` — but returns it inert; hyperon
-        // evaluates it (→ 0.8). Route to `matchReduce`, which runs each substituted result
-        // through the runtime grounded-op reducer. Quoting is identical to the inert fall-
-        // through below: the `quote` is a compile-time "treat as data" marker, so at runtime
-        // matchReduce's inner `match` still substitutes into `(- $y $x)` before reducing.
+        // Grounded-operator template, e.g. `(match &kb (, …) (- $y $x))`: hyperon evaluates the
+        // substituted `(- 1.5 0.7)` to 0.8. `matchReduce` runs each substituted result through
+        // the runtime grounded-op reducer.
         if (templateIsGroundedOp(template)) {
             return expression.copy(
                 listOf(
@@ -1168,13 +1026,10 @@ class FunctionRewriter(
             )
         }
 
-        // A RULE-BODY query — `(match &m (= (f 2) $x) $x)`, pattern `(= <lhs> $x)` with the same
-        // variable as the whole template. What `$x` binds to is a rule body, and hyperon does not
-        // hand it back as data: the enclosing form evaluates it, so `(if (< 2 0) (- 0 2)
-        // (g (+ 1 2)))` is seen as `(g 3)`. JeTTa's match returns an inert Atom and nothing
-        // downstream reduces it, so route to `matchReduceDeep`, which runs each result through
-        // the full evaluator. Deliberately narrow: only this pattern shape, so a `match` over
-        // ordinary DATA facts keeps returning its bindings verbatim.
+        // A rule-body query — `(match &m (= (f 2) $x) $x)`, the template being the pattern's body
+        // variable. hyperon evaluates the rule body it binds, so `matchReduceDeep` runs each
+        // result through the full evaluator. Only this shape: a `match` over data facts keeps
+        // returning its bindings verbatim.
         if (templateIsRuleBodyVariable(expression.atoms[2], template)) {
             return expression.copy(
                 listOf(
@@ -1202,13 +1057,6 @@ class FunctionRewriter(
     )
 
     /**
-     * Is [atom] a grounded-operator application `(op a b)` — head a Special (`+`/`-`/…) or a
-     * grounded-op Symbol (`div`/`mod`)? Such a match template must be evaluated after binding
-     * substitution (routed to `matchReduce`), unlike inert data templates. Special-headed
-     * arithmetic is invisible to [templateHasReducibleCall] (which only sees Symbol heads), so
-     * this is the sole path that reduces them.
-     */
-    /**
      * Is this a rule-BODY query — pattern `(= <lhs> $x)` whose template is that same `$x`? Then
      * the match answers with a rule body, which the enclosing form evaluates in hyperon. Both
      * spellings of the `=` head are accepted (a [Special] after canonicalisation, a [Symbol] as
@@ -1226,6 +1074,12 @@ class FunctionRewriter(
         return (pattern.atoms[2] as? Variable)?.name == template.name
     }
 
+    /**
+     * Is [atom] a grounded-operator application `(op a b)` — head a Special (`+`/`-`/…) or a
+     * grounded-op Symbol (`div`/`mod`)? Such a match template is evaluated after binding
+     * substitution (routed to `matchReduce`). Special-headed arithmetic is invisible to
+     * [templateHasReducibleCall], which only sees Symbol heads.
+     */
     private fun templateIsGroundedOp(atom: Atom): Boolean {
         if (atom !is Expression || atom.atoms.size != 3) return false
         val op = when (val h = atom.atoms[0]) {
@@ -1315,17 +1169,13 @@ class FunctionRewriter(
     }
 
     /**
-     * `(case S ((P1 B1) (P2 B2) …))` — evaluate the scrutinee once and return the body of the
-     * first matching pattern. Desugars to a `let` (binding the scrutinee so it is not
-     * re-evaluated) over a right-nested `if` chain:
+     * Fallback lowering of `(case S ((P1 B1) (P2 B2) …))` for forms [desugarCase] declines (a
+     * malformed clause list). Desugars to a `let` binding the scrutinee over a right-nested `if`
+     * chain:
      *   - a literal / symbol pattern Pi becomes `(if (== $case Pi) Bi rest)`;
-     *   - a variable pattern binds and short-circuits — `(let Pi $case Bi)` — so it is the
-     *     catch-all default and anything after it is unreachable (as in hyperon);
-     *   - the `Empty` pattern (matches only a no-result scrutinee) is not handled by this
-     *     scalar chain yet — it is skipped, leaving the remaining chain.
-     * The chain's final fallthrough is the empty tuple `()`. Structural patterns (a
-     * constructor with sub-patterns) rely on `==` and only match when structurally equal;
-     * full unification is a later step.
+     *   - a variable pattern binds and short-circuits — `(let Pi $case Bi)`;
+     *   - an `Empty` pattern is skipped.
+     * The final fallthrough is `()`. Structural patterns are compared with `==`, not unified.
      */
     private fun rewriteCaseCall(expression: Expression): Atom {
         val scrutinee = rewriteAtom(expression.atoms[1])
@@ -1354,33 +1204,21 @@ class FunctionRewriter(
     }
 
     /**
-     * Lower minimal MeTTa's `(unify $a $b $then $else)` onto the runtime [unifyMatch] helper —
-     * `(unifyMatch (names…) $a $b (\ (names…) $then) (\ () $else))`.
+     * Lower minimal MeTTa's `(unify $a $b $then $else)` onto the runtime `JettaProgram.unifyMatch`
+     * helper — `(unifyMatch (names…) $a $b (\ (names…) $then) (\ () $else))`.
      *
-     * `unify` is a four-way form: the two atoms are unified SYMMETRICALLY (the reference stdlib
-     * writes the pattern on either side — `(unify $list ($head $tail) …)` and
-     * `(unify ($head $tail) $ht …)` both occur), and only the taken branch is evaluated, hence
-     * two lambdas rather than two arguments.
+     * The two atoms are unified symmetrically (the pattern may be on either side), and only the
+     * taken branch is evaluated, hence two lambdas.
      *
-     * The whole difficulty is the then-branch's PARAMETER LIST: the variables the unification
-     * binds. Codegen already draws the line for the atoms themselves — inside an inert argument
-     * `emitQuote` loads an in-scope variable's VALUE and emits a genuinely free one as
-     * `Variable` data — so a pattern built from bound values (hyperon's `if-decons-expr`, whose
-     * `$head`/`$tail` are meta-type `Variable` PARAMETERS) needs nothing special. What codegen
-     * cannot decide is which names the branch body must receive positionally: exactly the ones
-     * NOT already in scope, since an in-scope name must stay a capture of the enclosing slot.
-     * Listing it as a parameter instead would shadow that slot with an unbound `Variable`.
+     * The then-branch's parameters are exactly the variables the unification binds that are NOT
+     * already in [scope]: an in-scope name must stay a capture of the enclosing slot, and as a
+     * parameter it would be shadowed by an unbound `Variable`. Scope is threaded top-down because
+     * a `unify`'s pattern variables are binders for its then-branch but ordinary values for a
+     * `unify` nested in that branch.
      *
-     * Scope is therefore threaded explicitly here, top-down, before the ordinary rewrite: an
-     * over-approximating pre-pass cannot work, because a `unify`'s own pattern variables are
-     * binders for its then-branch while being ordinary in-scope values for a `unify` NESTED in
-     * that branch — which is precisely how the reference `let*` is written.
-     *
-     * DIVERGENCE, deliberate: the then-branch is a compiled lambda, so it is EVALUATED with the
-     * bindings but not SUBSTITUTED into. That is invisible unless the branch is a runtime-built
-     * template that shares variable names with the unified pair (hyperon's `switch-internal`
-     * passes `$template` through). Substituting into a template and then evaluating it is the
-     * runtime-compilation path, not this one.
+     * Divergence: the then-branch is a compiled lambda, evaluated with the bindings but not
+     * substituted into. Visible only when the branch is a runtime-built template sharing variable
+     * names with the unified pair.
      */
     private fun lowerUnify(expression: Expression, scope: Set<String>, alsoBound: List<String> = emptyList()): Atom {
         val a = expression.atoms[1]
@@ -1419,7 +1257,7 @@ class FunctionRewriter(
     }
 
     /**
-     * Lower `(if-equal $a $b $then $else)` onto the runtime [ifEqual] helper. [lowerUnify]'s
+     * Lower `(if-equal $a $b $then $else)` onto the runtime `ifEqual` helper. [lowerUnify]'s
      * sibling: the same two-branch shape, but an equality binds nothing, so both branches are
      * parameterless and no scope analysis is needed — only the recursion into them.
      */
@@ -1456,9 +1294,7 @@ class FunctionRewriter(
      *
      *     (let $__bag (collapse VAL) (unify $__bag () E (let $__case (superpose $__bag) …)))
      *
-     * The old lowering compared with `==` (so a pattern with variables, or a Bool read back as
-     * data, never matched), dropped the `Empty` clause, and answered `()` when nothing matched —
-     * a value where the reference has none (caseempty, ifcasenondet).
+     * Returns null for a malformed clause list.
      */
     private fun desugarCase(expression: Expression): Atom? {
         val clausesExpr = expression.atoms[2] as? Expression ?: return null
@@ -1496,12 +1332,10 @@ class FunctionRewriter(
      *
      *     (match S P T)  →  (let ($v1 … $vn) (match S P ($v1 … $vn)) T)
      *
-     * The match answers plain data (the tuple of its variables' values, the fast path), and the
-     * pattern-`let` — `letMatch`, applied per result — makes those variables PARAMETERS of the
-     * lambda that holds T. The template paths of [rewriteMatch] cannot do this for a branching form: a template
-     * compiled as a lambda captures the pattern variables before the match has run, so
-     * `(match &self (p $x $y) (unify $y 1 one other))` unified a free `$y` and said `one` for every
-     * fact, and an `if` template came back as unevaluated data.
+     * The match answers the tuple of its variables' values, and the pattern-`let` makes those
+     * variables parameters of the lambda holding T. The template paths of [rewriteMatchCall]
+     * cannot serve a branching form: a template compiled as a lambda captures the pattern
+     * variables before the match has run.
      *
      * Only variables not already in [scope] become parameters: one bound around the `match` is a
      * value the pattern is matched against, and stays a capture of the enclosing slot.
@@ -1577,21 +1411,16 @@ class FunctionRewriter(
         }
         if (name == IF_EQUAL_KEYWORD && atom.atoms.size == 5) return lowerIfEqual(atom, scope)
         if (name == LetRewriter.LET_KEYWORD && atom.atoms.size == 4 && isStructuralPattern(atom.atoms[1])) {
-            // A pattern-`let` IS a `unify`, as the reference defines it:
-            // `(= (let $p $a $t) (unify $a $p $t Empty))`. Lowered through `unify` it binds the
-            // variables of BOTH sides — `(let ($a $b 3) (1 2 $c) …)` gives `$c` = 3 (corpus
-            // `letlet`) — which the `letMatch` route could not, because only this pass knows which
-            // names are in scope. A failed match yields nothing.
-            //
-            // The VALUE is evaluated first, through an ordinary variable `let`: the reference's
-            // `let` takes it as `%Undefined%` (reduced) and only then hands it to `unify`, whose
-            // `Atom` parameters are not reduced at all.
+            // A pattern-`let` is a `unify`, as the reference defines it:
+            // `(= (let $p $a $t) (unify $a $p $t Empty))`. So it binds the variables of both
+            // sides — `(let ($a $b 3) (1 2 $c) …)` gives `$c` = 3. A failed match yields nothing.
+            // The value is evaluated first through a variable `let`, as the reference's `let`
+            // reduces it before handing it to `unify`.
             val position = atom.position
             val value = Variable(LET_VALUE_VARIABLE, position = position)
-            // A variable FREE in the value is bound by the unification too — to the pattern's
-            // subterm, which may be a computation: `(let ($x (42 (if (== $x 2) 43 44))) (3 (42 $z))
-            // (+ $x $z))` binds `$z` to the `if`, and the reference evaluates it after substitution
-            // (47). Such a variable is a parameter of the branch, and forced where its value is used.
+            // A variable free in the value is bound by the unification to the pattern's subterm,
+            // which may be a computation (`$z` bound to an `if`); the reference evaluates it after
+            // substitution, so it is forced where its value is used.
             val valueFree = varNamesIn(atom.atoms[2]).distinct().filter { it !in scope && it != LET_VALUE_VARIABLE }
             val body = if (valueFree.isEmpty() || !isReducibleName(Predefined.FORCE)) atom.atoms[3]
             else walkMetaUses(atom.atoms[3], true, false, emptyMap()) { v, isTerm ->
@@ -1624,8 +1453,7 @@ class FunctionRewriter(
             )
         }
         // `(match SPACE PATTERN TEMPLATE)` binds PATTERN's variables in TEMPLATE: a `unify` (or a
-        // `case`) in the template must see them as values, not as fresh binders of its own — else
-        // `(match &self (p $x $y) (unify $y 1 one other))` unified a free `$y` and always said `one`.
+        // `case`) in the template must see them as values, not as fresh binders of its own.
         if (name == MATCH_KEYWORD && atom.atoms.size == 4) {
             if (containsBranchingForm(atom.atoms[3])) {
                 return lowerUnifyForms(evaluateTemplateOverBindings(atom, scope), scope)
@@ -1653,9 +1481,8 @@ class FunctionRewriter(
         }
         if (name == LetRewriter.LETSTAR_KEYWORD && atom.atoms.size == 3) {
             val bindings = atom.atoms[1] as? Expression ?: return atom
-            // `let*` is nested `let`s — desugared HERE, so each pair takes the `let` branch above
-            // with the scope its predecessors built, and a STRUCTURAL pair lowers through
-            // `unify` like any pattern-`let` (corpus `letlet`: `(let* ((($f1 $c1 3) (1 2 $d1))) …)`).
+            // `let*` is nested `let`s, desugared here so each pair takes the `let` branch above
+            // with the scope its predecessors built (a structural pair lowers through `unify`).
             if (bindings.atoms.any { it !is Expression || it.atoms.size != 2 }) return atom
             val nested = bindings.atoms.foldRight(atom.atoms[2]) { pair, body ->
                 pair as Expression
@@ -1692,39 +1519,23 @@ class FunctionRewriter(
     private fun rewriteExpression(expression: Expression): Atom {
         if (expression.atoms.isEmpty()) return expression
         val func = expression.atoms[0]
-        // `quote` is inert data — never rewrite its contents. Otherwise a quoted
-        // `(match …)`/function call inside `(eval '(…))` would be match-rewritten here
-        // (pattern/template wrapped in quote), then rewritten AGAIN when JIT-eval
-        // re-runs the pipeline → double-quoted pattern that matches nothing. The quoted
-        // form must reach eval exactly as the user wrote it.
-        // Match the NAME, not just the Special: a `quote` written in the source is still a Symbol
-        // at this point (it becomes a Special further down, in `mkSpecialFromSymbol`), so keying
-        // on `PredefinedAtoms.QUOTE` alone let a source-written quote's contents be rewritten.
-        // The head is normalised to the Special HERE, because returning early skips the conversion
-        // below — and a Symbol head would leave the form on codegen's data-constructor path, which
-        // evaluates its arguments (the very thing quoting must prevent).
+        // Quoted data is never rewritten: it must reach a JIT `eval` exactly as written, which
+        // re-runs this pipeline on it.
         if (func == PredefinedAtoms.QUOTE) return expression
-        // A SOURCE `quote` is an ordinary constructor whose argument is held (the reference's
-        // `(: quote (-> Atom Atom))` + `(= (quote $atom) NotReducible)`): its answer KEEPS the
-        // wrapper, `(quote (+ 1 2))` -> `(quote (+ 1 2))`. So it is the internal quote of the
-        // whole term, not of its argument — which stripped it.
+        // A source `quote` holds its argument and keeps its wrapper (the reference's
+        // `(: quote (-> Atom Atom))` + `(= (quote $atom) NotReducible)`): `(quote (+ 1 2))`
+        // answers itself. So it becomes the internal quote of the whole term.
         if (func is Symbol && func.name == Predefined.QUOTE && expression.atoms.size == 2) {
             return Expression(PredefinedAtoms.QUOTE, expression, position = expression.position)
         }
         if (func is Symbol && func.name == "match") return rewriteMatchCall(expression)
-        // `chain` is `let` with the binding evaluated: `(chain X $v T)` binds $v to the value of X
-        // and yields T. Rewriting it onto `let` reuses the whole tested binding path instead of
-        // adding a second one. DIVERGENCE: hyperon's `chain` takes ONE reduction step, where `let`
-        // evaluates fully. Same answer whenever the bound expression reaches a value in one step
-        // (every use in the reference `stdlib.metta` and in the corpus), different for a program
-        // that relies on stepwise control — which is the point of `chain` in minimal MeTTa.
+        // `(chain X $v T)` binds $v to the value of X and yields T, so it is rewritten onto `let`.
+        // Divergence: hyperon's `chain` takes ONE reduction step, `let` evaluates fully; the
+        // answers differ only for a program relying on stepwise control.
         if (func is Symbol && func.name == CHAIN_KEYWORD && expression.atoms.size == 4) {
-            // A bare VARIABLE in the stepped position is the one shape where `let` is not enough.
-            // `chain` evaluates its first argument after substitution, so a variable there means
-            // "run the program this variable holds" — the reference `map-atom` builds a template
-            // with `atom-subst` and then does `(chain $map-expr $head-mapped …)` to run it. A `let`
-            // would bind the template ITSELF, unevaluated. Routing it through `eval` is the
-            // runtime-compilation path, which is exactly what evaluating a runtime-built atom is.
+            // A bare variable in the stepped position means "run the program it holds" (the
+            // reference `map-atom` does `(chain $map-expr $head-mapped …)`); a `let` would bind the
+            // term unevaluated, so it goes through `eval`.
             val stepped = expression.atoms[1]
             val value = if (stepped is Variable)
                 Expression(Symbol(EVAL_KEYWORD, position = stepped.position), stepped, position = stepped.position)
@@ -1740,18 +1551,9 @@ class FunctionRewriter(
             return rewriteAtom(let)
         }
         forceLetTemplate(expression)?.let { return rewriteAtom(it) }
-        // `function`/`return` are minimal MeTTa's evaluation bracket: `(function X)` reduces X one
-        // step at a time until it becomes `(return $v)`, then yields `$v`. The bracket exists to
-        // express WHEN to stop stepping — and JeTTa does not step: wherever it evaluates, it
-        // evaluates to a value. So both halves carry no information here and become the identity,
-        // leaving the `chain`s inside them as the `let`s they already rewrite to. This is what
-        // turns the reference `stdlib.metta`'s bodies from data (`function` was an unknown head,
-        // so the whole body compiled as a constructor) into ordinary compiled code.
-        //
-        // Same trade as `chain`, and the same divergence: identical answers whenever the body
-        // reaches its `return` — every use in that file — and different for a program that uses
-        // the bracket for stepwise control, which is the point of it in minimal MeTTa. As with
-        // `chain`, a user-defined function of the same name is shadowed by this rewrite; hyperon
+        // `function`/`return` are minimal MeTTa's evaluation bracket, which marks when to stop
+        // stepping. JeTTa does not step — it evaluates to a value — so both become the identity.
+        // Same divergence as `chain`. A user function of either name is shadowed; hyperon
         // reserves both names too.
         if (func is Symbol && expression.atoms.size == 2 &&
             (func.name == FUNCTION_KEYWORD || func.name == RETURN_KEYWORD)
@@ -1765,9 +1567,7 @@ class FunctionRewriter(
             when {
                 func is Special && func.value == Predefined.ARROW -> mkArrow(it)
                 // 2-arg `(if cond then)` — hyperon sugar for "then when cond, else Empty".
-                // Pad with an empty-tuple else so every downstream `if` site (resolver,
-                // CanonicalFormRewriter.rewriteIf, emitIf) can assume the 3-arg shape
-                // and needn't special-case arity (they destructure `atoms[3]` directly).
+                // Padded with an empty-tuple else so downstream `if` sites can assume 3 args.
                 func is Special && func.value == Predefined.IF && it.atoms.size == 3 ->
                     it.copy(atoms = it.atoms + Expression(emptyList()))
                 func is Symbol && specials.contains(func.name) && !isOutOfShapeAsSpecial(it) ->
@@ -1783,9 +1583,8 @@ class FunctionRewriter(
      * `(superpose (e1 … en))` over a literal tuple holding a CALL is the UNION of what each element
      * evaluates to: the reference hands back the elements and evaluates each one, so
      * `(superpose ((wu1) (wu2)))` over an empty `(wu1)` answers `(wu2)`'s value alone. Compiled as
-     * written, the tuple was a data constructor over its elements, and a multivalued element was
-     * LIFTED — the whole tuple once per result, a product where the reference takes a union (and
-     * an empty element emptied everything). Rewritten to
+     * written, the tuple would be a data constructor whose multivalued elements are lifted into a
+     * product. Rewritten to
      * `(__superpose (union-atom (collapse e1) (union-atom … (collapse en))))`: each `collapse`
      * takes its element's bag whole. A tuple of data only (`(a b c)`, `((a b) (c d))`) is left alone.
      */
@@ -1819,12 +1618,12 @@ class FunctionRewriter(
         return name in declaredHeads || isReducibleName(name)
     }
 
-    /** The `let`s [rewriteExpression] made from a `chain` — see [forceLetTemplate]. By identity. */
+    /** The `let`s made from a `chain`, or already forced, by identity — see [forceLetTemplate]. */
     private val chainLets = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())
 
     /**
      * A `let` template is REDUCED after substitution: `(let $x (cons-atom + (1 2)) $x)` answers 3
-     * and `(… (foo $x))` answers `(foo 3)` (measured on metta-repl). A compiled template uses the
+     * and `(… (foo $x))` answers `(foo 3)` at the reference. A compiled template uses the
      * VALUE as it was bound, which is right whenever that value is already a normal form — what any
      * call answers — so only a value that can be an UNREDUCED term is forced where the template
      * uses it: a term built by a grounded operation ([TERM_BUILDERS]) or the result of a function
@@ -1883,14 +1682,10 @@ class FunctionRewriter(
 
     /**
      * Whether turning this head into a `Special` would produce a form the grounded operator
-     * cannot serve. `div`, `mod`, `and`, … are WORDS, so a program may legitimately define its
-     * own function of the same name at a different arity — hyperon's `he_minimalmetta.metta`
-     * defines `(= (div $x $y $accum) …)` on top of the grounded `div/2` and calls it.
-     *
-     * Made a `Special` regardless, such a call was `isMisappliedSpecial` from then on: the
-     * resolver stamped it inert data before ever looking for a user function, so `(div 10 5 0)`
-     * never reduced and nothing diagnosed it. Left a `Symbol`, it resolves — or stays inert
-     * exactly as any other unresolved application does.
+     * cannot serve. `div`, `mod`, `and`, … are words, so a program may define its own function of
+     * the same name at another arity (`(= (div $x $y $accum) …)` next to the grounded `div/2`).
+     * Left a `Symbol`, such a call resolves like any other application; as a `Special` the
+     * resolver would mark it inert data.
      */
     private fun isOutOfShapeAsSpecial(expression: Expression): Boolean =
         mkSpecialFromSymbol(expression).isMisappliedSpecial()
@@ -1914,9 +1709,8 @@ class FunctionRewriter(
                 val head = pattern?.atoms?.getOrNull(0) as? Symbol
                 if (head != null) {
                     val list = patterns.getOrPut(head.name) { mutableListOf() }
-                    // Guard this clause's reduction by source position ONLY if a `!`-run precedes
-                    // it (else -1 = always-visible, no guard). `factCount` here == the storeIndex
-                    // this fact will get (addAsFact ++s it just below), matching the run watermark.
+                    // Guard this clause's reduction by source position only if a `!`-run precedes
+                    // it (else -1 = always visible). `factCount` is the storeIndex this fact gets.
                     val ordinal = if (runs.isNotEmpty()) factCount else -1
                     // `unify` is lowered in its own top-down pass first: it is the one form whose
                     // rewrite depends on which variables are already in scope, and the clause head
@@ -1924,14 +1718,9 @@ class FunctionRewriter(
                     val body = lowerUnifyForms(expression.atoms[2], varNamesIn(pattern).toSet())
                     list.add(Pattern(pattern, rewriteAtom(body), ordinal, raw = expression.atoms[2]))
                 }
-                // Every `(= lhs rhs)` is ALSO an equality fact in the space, whether or
-                // not its head compiles to a JVM function. This is the reference
-                // interpreter's "rules live as space atoms" model: it lets runtime
-                // `match &self (= …)` queries — and the eval-as-runtime dispatcher
-                // (JettaCallSite) — find the rule by unification, including for
-                // free-variable arguments the compiled boolean path can't bind. The
-                // compiled function and the space fact coexist (curried / meta-rule
-                // heads with `head == null` get only the space fact, as before).
+                // Every `(= lhs rhs)` is also a space fact ("rules live as space atoms"), so
+                // runtime `match &self (= …)` queries and JettaCallSite dispatch find it by
+                // unification. A head that is not a Symbol gets only the space fact.
                 addAsFact(expression)
             }
 
@@ -1969,20 +1758,15 @@ class FunctionRewriter(
     }
 
     private fun rewriteTopLevelRun(run: Run) {
-        // Snapshot the facts-declared-above count BEFORE rewriting the run body (rewriting never
-        // adds facts, but keep the read at the source-order point for clarity).
         runWatermarks.add(factCount)
         // A run has no enclosing clause, so every variable in a `unify` it contains is free.
         runs.add(rewriteAtom(lowerUnifyForms(run.expression, emptySet())))
     }
 
     /**
-     * Lower a type-position atom to a [GroundedType] / [ArrowType]. JeTTa currently
-     * type-erases everything that isn't a known ground type to [GroundedType.ATOM] so
-     * MeTTa's user-defined types (`Either`, `Pair $a $b`, `Type`, `%Undefined%`, tvars
-     * `$t`) all compile to `Object` on the JVM. This loses the symbolic type for any
-     * downstream type checking, but it lets programs that rely on user/parametric
-     * types reach codegen — proper type-aware analysis is a future improvement.
+     * Lower a type-position atom to a [GroundedType] / [ArrowType]. Everything that isn't a
+     * known ground type — user types (`Either`, `Pair $a $b`), `%Undefined%`, type variables —
+     * erases to [GroundedType.ATOM], i.e. `Object` on the JVM.
      */
     private fun Atom.asType(): Atom =
         when (this) {
@@ -2027,14 +1811,14 @@ class FunctionRewriter(
         private const val COLLAPSE = "collapse"
         private const val UNION_ATOM = "union-atom"
 
+        /** Minimal-MeTTa forms the reference steps through, which we evaluate in one go. */
+        private val MINIMAL_METTA_STEPS = setOf("function", "chain", "eval", "evalc", "return", "metta")
+
         /**
          * Grounded operations that answer a term they BUILT, not reduced — see [forceLetTemplate].
          * Not the multiset operations: they combine COLLAPSED result tuples, whose elements are
          * values already.
          */
-        /** Minimal-MeTTa forms the reference steps through, which we evaluate in one go. */
-        private val MINIMAL_METTA_STEPS = setOf("function", "chain", "eval", "evalc", "return", "metta")
-
         private val TERM_BUILDERS = setOf("cons-atom", "cdr-atom", "car-atom", "atom-subst", "sealed")
 
         /** Compiler-internal builtin (see [net.singularity.jetta.runtime.JettaProgram] `set-watermark!`)

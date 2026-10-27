@@ -3,14 +3,13 @@ package net.singularity.jetta.test
 import java.io.File
 
 /**
- * Renders a run summary as JUnit XML — the dialect IntelliJ, Gradle test reporters, and most
- * CI tools understand. With this in place, opening `junit.xml` from an IDE shows the full
- * per-entry detail in the same panel used for native Kotlin/Java tests.
+ * Renders a run summary as JUnit XML, the dialect IDEs, Gradle test reporters and most CI
+ * tools understand.
  *
  * The mapping is:
  *   * PASS                — empty `<testcase>`.
  *   * EXPECTED_FAIL       — `<skipped>` with the xfail reason as the message.
- *   * UNEXPECTED_FAIL     — `<failure>` for assertion failures, `<error>` for compile/runtime exceptions.
+ *   * UNEXPECTED_FAIL     — `<failure>` for assertion failures and error terms, `<error>` for compile/runtime exceptions.
  *   * UNEXPECTED_PASS     — `<failure>` (we want it surfaced as red so the stale xfail entry gets removed).
  *   * REGRESSION          — `<failure>` or `<error>` (per underlying status), with the prediction in the message.
  *
@@ -77,10 +76,6 @@ object JUnitXmlReportWriter {
 
     /**
      * Emit a `<failure>` (for assertion problems) or `<error>` (for crashes / compile failures).
-     *
-     * Most test frameworks distinguish "the test asserted something false" (failure) from
-     * "the test infrastructure or code threw" (error). We follow that convention so IDE
-     * test panels colour and group the entries the way developers already expect.
      */
     private fun emitFailureOrError(entry: ReportEntry, expectedNote: String?): String {
         // A top-level `(Error …)` is the program's own answer being wrong, like a false assertion —

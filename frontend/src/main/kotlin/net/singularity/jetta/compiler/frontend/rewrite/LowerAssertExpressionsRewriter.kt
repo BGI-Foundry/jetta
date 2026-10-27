@@ -64,17 +64,12 @@ class LowerAssertExpressionsRewriter : Rewriter {
         if (!expectedQuoted || actualAlreadyQuoted) return expression
         if (actual !is Expression) return expression
         if (!shouldQuoteAsSymbolicData(actual)) return expression
-        // D2.4 (increment 4): an unresolved-head application whose argument is a reducible
-        // grounded type error (`(f (+ 5 "S"))`, f declared but unruled) is NOT pure symbolic
-        // data — quoting it verbatim would freeze the inner `(+ 5 "S")`. Leave it live so codegen
-        // reduces the argument and surfaces its `(Error …)` (errors are absorbing in hyperon).
-        // Only the ACTUAL is checked here; the expected is quoted data (may legitimately contain a
-        // literal `(+ 5 "S")` inside its `(Error …)`), so this never corrupts expected data.
+        // An unresolved-head application whose argument is a grounded type error
+        // (`(f (+ 5 "S"))`) is not pure data: left live, codegen surfaces the argument's
+        // `(Error …)`. Only the actual is checked; the expected is quoted data.
         if (hasReducibleGroundedError(actual)) return expression
-        // An unresolved-head application whose argument is COMPUTABLE grounded arithmetic
-        // (`(ln (+ 2 2))`) is not pure symbolic data either: hyperon reduces the arguments of an
-        // inert application, yielding `(ln 4)` (c1). Quoting the term verbatim would freeze the
-        // `(+ 2 2)`; left live, codegen's applicative-order quote path evaluates it in place.
+        // Likewise for computable grounded arithmetic: hyperon reduces the arguments of an
+        // inert application, so `(ln (+ 2 2))` yields `(ln 4)`.
         if (hasReducibleGroundedArithmetic(actual)) return expression
 
         return expression.copy(
@@ -110,10 +105,8 @@ class LowerAssertExpressionsRewriter : Rewriter {
         if (expression.atoms.isEmpty()) return true
 
         return when (val head = expression.atoms[0]) {
-            // An Expression head is normally symbolic data (`((mortal Plato) proven-by …)`).
-            // But an APPLIED LAMBDA — what `(let …)` desugars to — is code: `((let $x E B))`
-            // must evaluate its element and yield a bag, not freeze into an Atom[] holding a
-            // lambda object (f1's ArrayStoreException). Only that shape is exempted.
+            // An Expression head is normally symbolic data (`((mortal Plato) proven-by …)`),
+            // except an applied lambda — what `(let …)` desugars to — which is code.
             is Expression -> head.atoms.firstOrNull() !is Lambda
             is Symbol -> expression.resolved == null
             else -> false
@@ -121,10 +114,9 @@ class LowerAssertExpressionsRewriter : Rewriter {
     }
 
     /**
-     * Whether a direct argument of [expression] is a statically-known grounded type error — a
-     * `+`/`-`/`*` or `==`/`!=` sub-expression stamped `ATOM` (by the D2.2/D2.4 resolver) with a
-     * `String` operand. Mirrors the backend's `firstStaticArgError`: such an argument reduces to
-     * an `(Error …)` that must surface, so the enclosing application is not pure symbolic data.
+     * Whether a direct argument of [expression] is a statically known grounded type error — a
+     * `+`/`-`/`*` or `==`/`!=` sub-expression with a `String` operand. Mirrors the backend's
+     * `firstStaticArgError`.
      */
     private fun hasReducibleGroundedError(expression: Expression): Boolean =
         expression.atoms.drop(1).any { arg ->
@@ -134,11 +126,8 @@ class LowerAssertExpressionsRewriter : Rewriter {
 
     /**
      * Whether a direct argument of [expression] is grounded arithmetic that can actually be
-     * COMPUTED — every operand numeric, as in `(ln (+ 2 2))`. Deliberately checks the operands
-     * rather than the arithmetic node's own type: inside quoted data that node is stamped `ATOM`
-     * (its content is never resolved as code), so its type carries no information here. Arithmetic
-     * over a non-numeric operand — `(+ ln 2)` — is not computable and must stay inert, and is not
-     * matched.
+     * computed — every operand numeric, as in `(ln (+ 2 2))`; `(+ ln 2)` stays inert. Checks the
+     * operands, not the node's own type, which inside quoted data is always `ATOM`.
      */
     private fun hasReducibleGroundedArithmetic(expression: Expression): Boolean =
         expression.atoms.drop(1).any { arg ->

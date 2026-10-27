@@ -7,10 +7,9 @@ import java.nio.file.Path
  * Where the files of one space artifact (`<name>.manifest.json`, `<name>.jtsf`, its index blobs)
  * are read from.
  *
- * A program's own artifacts sit in a directory beside its class. A module SHIPPED with the
- * compiler — the standard library — sits inside `jettac.jar`, which is already on the runtime
- * classpath and cannot be addressed as a directory. Both are just named byte blobs, so the loader
- * asks for them by name and does not care which it is talking to.
+ * A program's own artifacts sit in a directory beside its class; a module shipped with the
+ * compiler (the standard library) sits inside `jettac.jar` on the classpath. The loader asks
+ * for named byte blobs either way.
  */
 sealed interface ArtifactSource {
     /** The bytes of [name], or null when this source does not have it. */

@@ -38,28 +38,21 @@ object IndexSerializer {
     ) {
         val writer = BinaryWriter()
 
-        // Write header
         MAGIC.forEach { writer.writeByte(it) }
         writer.writeByte(VERSION)
 
-        // Write space ID
         writer.writeLong(spaceId.mostSignificantBits)
         writer.writeLong(spaceId.leastSignificantBits)
 
-        // Write index ID
         writer.writeString(indexId)
 
-        // Write pattern
         val sPattern = indexer.pattern.toSAtom() as SExpression
         SAtomSerializer.write(writer, sPattern)
 
-        // Get packed index
         val packedIndex = indexer.getPackedIndex()
 
-        // Write variable schema
         writeVariableSchema(writer, packedIndex.schema)
 
-        // Write packed matches
         writePackedMatches(writer, packedIndex)
 
         Files.write(outputPath, writer.toByteArray())
@@ -78,19 +71,16 @@ object IndexSerializer {
     fun deserialize(bytes: ByteArray, expectedSpaceId: UUID): IndexerImpl {
         val reader = BinaryReader(bytes)
 
-        // Verify magic number
         val magic = ByteArray(4) { reader.readByte() }
         if (!magic.contentEquals(MAGIC)) {
             throw IllegalArgumentException("Invalid magic number. Not a Jetta Index file.")
         }
 
-        // Read version
         val version = reader.readByte()
         if (version != VERSION) {
             throw IllegalArgumentException("Unsupported index version: $version. Expected: $VERSION")
         }
 
-        // Read and verify space ID
         val mostSigBits = reader.readLong()
         val leastSigBits = reader.readLong()
         val spaceId = UUID(mostSigBits, leastSigBits)
@@ -102,17 +92,13 @@ object IndexSerializer {
         // Read index ID (for validation/logging)
         val indexId = reader.readString()
 
-        // Read pattern
         val sPattern = SAtomSerializer.read(reader) as SExpression
         val pattern = sPattern.toAtom() as Expression
 
-        // Create indexer
         val indexer = IndexerImpl(pattern)
 
-        // Read variable schema
         val schema = readVariableSchema(reader)
 
-        // Read packed matches
         val matches = readPackedMatches(reader, schema)
 
         // Restore packed index into indexer
@@ -145,24 +131,18 @@ object IndexSerializer {
         for (i in 0 until packedIndex.size()) {
             val match = packedIndex.getMatch(i)
 
-            // Write each binding in the match
             for (varIndex in 0 until match.size()) {
                 val binding = match.getBinding(varIndex)
 
                 if (binding == null) {
-                    // An unbound slot (see PackedMatch) has no store position to record.
-                    // UNBOUND_STORE_INDEX plus a zero-length path keeps the record
-                    // fixed-width, and no real storeIndex is ever negative, so a file
-                    // written before this sentinel existed reads back unchanged.
+                    // An unbound slot (see PackedMatch): sentinel index plus a zero-length path.
                     writer.writeInt(UNBOUND_STORE_INDEX)
                     writer.writeInt(0)
                     continue
                 }
 
-                // Write store index
                 writer.writeInt(binding.storeIndex)
 
-                // Write atom path
                 writer.writeInt(binding.atomPath.size)
                 binding.atomPath.forEach { pathElement ->
                     writer.writeInt(pathElement)
@@ -176,10 +156,8 @@ object IndexSerializer {
 
         return List(matchCount) {
             val bindings = Array<PackedBinding?>(schema.size()) {
-                // Read store index
                 val storeIndex = reader.readInt()
 
-                // Read atom path
                 val pathLength = reader.readInt()
                 val atomPath = IntArray(pathLength) { reader.readInt() }
 

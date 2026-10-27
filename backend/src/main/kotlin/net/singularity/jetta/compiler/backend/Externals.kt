@@ -35,14 +35,10 @@ fun registerExternals(context: Context) {
         ResolvedSymbol(
             JvmMethod(
                 owner = RuntimeNames.IO,
-                // The reference interpreter's name, bang included — hyperon's stdlib documents
-                // `println!` and nothing called `println`. Registered under the bare name, every
-                // hyperon-written `(println! …)` was an unresolved head and compiled as inert data:
-                // silent, undiagnosed, exit 0. See IO.
+                // The reference name, bang included: hyperon has `println!`, not `println`.
                 name = "println!",
                 // Returns the unit expression `()`, not void: the reference stdlib sequences prints
-                // as `(let () (println! …) NEXT)`, and a void result has nothing to hand a value
-                // position (`boxIfNeeded` met `Unit` and crashed the compiler).
+                // as `(let () (println! …) NEXT)`, which needs a value.
                 descriptor = "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ), ArrowType(GroundedType.ANY, GroundedType.ATOM), false
         )
@@ -69,18 +65,11 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // The `_assert-results-are-*` family — the grounded comparison every `assertEqual*` in
-    // hyperon's `stdlib.metta` is built on, and what lets the library's own `assertAlphaEqual*`
-    // definitions run at all. Registered as one group, as the reference registers them
-    // (`lib/src/metta/runner/stdlib/debug.rs`), rather than growing a Kotlin twin of each of the
-    // eight `assert*` entry points that call them.
-    //
-    // Both result bags are ANY: each reaches the call as a chain-bound variable holding what
-    // `(metta (collapse …) %Undefined% $space)` answered, which is a result `List` and not an
-    // Atom. The ASSERT TERM is inert ATOM — it is the caller's own self-application, since
-    // `assertAlphaEqualToResult`'s body passes `(assertAlphaEqualToResult $actual $expected-results)`
-    // for the error message, so reducing it re-enters the assert and recurses until the stack
-    // ends. That is precisely what `--stdlib d5_auto_types.metta` did before this.
+    // The `_assert-results-are-*` family: the grounded comparison every `assertEqual*` in
+    // hyperon's `stdlib.metta` is built on (registered as in the reference's `stdlib/debug.rs`).
+    // Both result bags are ANY: they arrive as result `List`s, not Atoms. The assert term is
+    // inert: it is the caller's own self-application, passed for the error message, so
+    // reducing it would re-enter the assert and recurse forever.
     listOf("_assert-results-are-equal", "_assert-results-are-alpha-equal").forEach { op ->
         context.addSystemFunction(
             ResolvedSymbol(
@@ -93,8 +82,7 @@ fun registerExternals(context: Context) {
                     inertAtomParams = setOf(2),
                 ),
                 // Answers the unit atom `()`, not void: the library calls this in the tail of a
-                // `chain`, which is a value position (`println!` is typed this way for the same
-                // reason).
+                // `chain`, which is a value position.
                 ArrowType(GroundedType.ANY, GroundedType.ANY, GroundedType.ATOM, GroundedType.ATOM),
                 false
             )
@@ -127,21 +115,16 @@ fun registerExternals(context: Context) {
             JvmMethod(
                 owner = "net/singularity/jetta/runtime/JettaProgram",
                 name = "match",
-                // Space arg is Object (not String) so `match` works INDIRECTLY too — when the
-                // space arrives through a variable as an Atom (e.g. a match-single wrapper),
-                // not just as a baked-in name String. Pattern arg is Atom (not Expression) so
-                // a bare-variable match-all pattern `(match &kb $x $x)` is legal.
-                // JettaProgram.match resolves the space name and dispatches on the pattern shape.
+                // Space is Object: a baked `&name` String or an Atom arriving through a variable.
+                // Pattern is Atom, not Expression, so `(match &kb $x $x)` is legal.
                 descriptor = "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;"
             ),
             ArrowType(GroundedType.ANY, GroundedType.ATOM, GroundedType.ATOM, SeqType(GroundedType.ATOM)),
             true
         )
     )
-    // `matchReduce` — same shape as `match`, but each result is run through the runtime
-    // grounded-op reducer (see JettaProgram.matchReduce). The rewriter routes a `match` whose
-    // TEMPLATE is a grounded-operator expression (`(- $y $x)`) here so the substituted
-    // template is evaluated (→ 0.8) rather than returned inert.
+    // `matchReduce` — `match` whose results go through the grounded-op reducer. Used for a
+    // template that is a grounded-operator expression (`(- $y $x)`), so it is evaluated.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -167,11 +150,9 @@ fun registerExternals(context: Context) {
             true
         )
     )
-    // `matchReduceTemplate` — as above, but the TEMPLATE is reduced applicatively (arguments
-    // first, then the head) instead of one step at a time. The rewriter routes a template whose
-    // nested calls are written over the match's own pattern variables here: those variables are
-    // captured into the template lambda before the match runs, so the compiled path calls them
-    // unbound (see JettaProgram.matchReduceTemplate).
+    // `matchReduceTemplate` — as above, but the template is reduced applicatively. Used for a
+    // template whose nested calls are over the match's own pattern variables: a compiled
+    // template lambda would capture them before the match binds them.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -207,8 +188,7 @@ fun registerExternals(context: Context) {
             true
         )
     )
-    // `empty` — the empty non-deterministic bag (zero results); prunes a branch. No args,
-    // multivalued (returns a List).
+    // `empty` — the empty result bag; prunes a branch.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -220,8 +200,7 @@ fun registerExternals(context: Context) {
             true
         )
     )
-    // `unique` — non-determinism barrier that dedupes the bag (see BARRIER_FUNCTIONS). Consumes
-    // the whole bag (an Object) and returns the distinct results (multivalued → List).
+    // `unique` — non-determinism barrier: consumes the whole bag, returns the distinct results.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -233,13 +212,9 @@ fun registerExternals(context: Context) {
             true
         )
     )
-    // `__unquote` — strip one `quote` layer; the runtime half of a Form-2 pattern-`let`
-    // `(let (quote $v) VAL BODY)` (LetRewriter lowers it to `(let $v (__unquote VAL) BODY)`).
-    // Param is ANY so the argument (e.g. `(render $e)`) IS reduced before the quote is stripped.
-    //
-    // Internal, under its own name: the user-level `unquote` is the library's
-    // `(= (unquote (quote $atom)) $atom)`. A source `quote` keeps its wrapper, so that pattern
-    // matches, and `(unquote 42)` stays inert as in hyperon (he_quoting).
+    // `__unquote` — strip one `quote` layer; LetRewriter lowers `(let (quote $v) VAL BODY)` to
+    // `(let $v (__unquote VAL) BODY)`. ANY, so the argument is reduced before stripping.
+    // Internal name: the user-level `unquote` is the library's `(= (unquote (quote $atom)) $atom)`.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -251,26 +226,19 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // Space mutation built-ins. First arg is the space (an ATOM in the arrow type; `&self`
-    // lowers to the module's space-name String at the call site, exactly like `match`). The
-    // atom arg is typed ATOM so the resolver does NOT reduce it — `add-atom` stores data
-    // verbatim (hyperon's `add-reduct` is the reducing variant). `add-atom`/`remove-atom`
-    // return the unit atom `()` (an ATOM value, as in hyperon — NOT void: a void/UNIT
-    // return can't be unboxed when the call is nested in a lambda-lifted context); not
-    // multivalued. `get-atoms` returns the space's atom bag (multivalued).
+    // Space mutation built-ins. The atom arg is not reduced: `add-atom` stores data verbatim
+    // (hyperon's `add-reduct` is the reducing variant). `add-atom`/`remove-atom` return the
+    // unit atom `()`, as in hyperon; `get-atoms` returns the space's atom bag.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
                 owner = "net/singularity/jetta/runtime/JettaProgram",
                 name = "add-atom",
-                // The space is Object, like `match`'s: it can arrive INDIRECTLY, as the value of a
-                // variable rather than a literal `&name` lowered to a String. `JettaProgram`
-                // resolves either shape through `resolveSpaceName`. The reference stdlib passes it
-                // that way throughout — `(= (add-reduct $dst $atom) (add-atom $dst $atom))` — and a
-                // `String` parameter rejected the `Atom` at CLASS LOAD, taking the class with it.
+                // The space is Object, like `match`'s: it may arrive as a variable's value, as in
+                // the stdlib's `(= (add-reduct $dst $atom) (add-atom $dst $atom))`.
                 descriptor = "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
-                // The atom is stored AS WRITTEN — the reference declares it `Atom`. Evaluated, a
-                // rule's body ran at the add: `(= (fib $N) (if (< $N 2) …))` compared a free `$N`.
+                // Stored as written (the reference declares it `Atom`): an added rule must not
+                // have its body evaluated.
                 inertAtomParams = setOf(1)
             ),
             ArrowType(GroundedType.ANY, GroundedType.ATOM, GroundedType.ATOM),
@@ -302,12 +270,8 @@ fun registerExternals(context: Context) {
             true
         )
     )
-    // `import!` — runtime, order-sensitive module import (hyperon semantics; see
-    // JettaProgram.import!). The space arg is Object so `&self`/`&kb` bake to a name String
-    // at the call site exactly like `match`; the module arg is ATOM so the bare module
-    // Symbol is NOT reduced (it names a module, not a value). Returns the unit atom `()`;
-    // single-valued. Frontend keeps the `(import! …)` Run (ImportResolutionPass no longer
-    // strips it) so it reaches codegen as an ordinary system call.
+    // `import!` — runtime, order-sensitive module import (hyperon semantics). The module arg is
+    // ATOM so the bare module Symbol is not reduced. Returns the unit atom `()`.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -358,11 +322,10 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // The reference stdlib's `*-math` family plus `min-atom`/`max-atom`
-    // ([net.singularity.jetta.runtime.MathOps]). Every parameter is ATOM rather than DOUBLE:
-    // the answers are not type-uniform (`(abs-math -5)` is `5`, `(sqrt-math 9)` is `3.0`), and
-    // an ATOM slot is also what lets a non-numeric operand reach the method so it can answer
-    // the reference's `(Error … (BadArgType 1 Number String))` instead of failing to verify.
+    // The reference stdlib's `*-math` family plus `min-atom`/`max-atom` (runtime MathOps).
+    // Parameters are ATOM rather than DOUBLE: answers are not type-uniform (`(abs-math -5)` is
+    // `5`, `(sqrt-math 9)` is `3.0`), and a non-numeric operand must reach the method so it can
+    // answer the reference's `(Error … (BadArgType 1 Number String))`.
     val ATOM_D = "Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
     listOf(
         "sqrt-math", "abs-math", "trunc-math", "ceil-math", "floor-math", "round-math",
@@ -394,10 +357,8 @@ fun registerExternals(context: Context) {
             )
         )
     }
-    // The multiset operations over expressions
-    // ([net.singularity.jetta.runtime.AtomSetOps]). ATOM parameters: the operand is a data
-    // expression like `(a b c d d)`, which must arrive un-evaluated — read as an application
-    // its head `a` means nothing.
+    // Multiset operations over expressions (runtime AtomSetOps). ATOM parameters: an operand
+    // like `(a b c d d)` is data and must arrive un-evaluated.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -423,9 +384,7 @@ fun registerExternals(context: Context) {
         )
     }
     // `car-atom` / `cdr-atom` — head and tail of an expression (`(car-atom (a b c))` → `a`,
-    // `(cdr-atom (a b c))` → `(b c)`). Argument is ATOM so a bound list variable arrives as
-    // its Expression value; result is an Atom (an element, or a tail Expression). Pure and
-    // single-valued.
+    // `(cdr-atom (a b c))` → `(b c)`).
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -448,22 +407,15 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // `get-type` — infer the MeTTa type of its argument. The argument is ATOM (unreduced) so an
-    // application `(+ 5 "4")` reaches the engine as an inert Expression and is TYPE-checked rather
-    // than evaluated. Returns a bag (`List`): a singleton with the type, or EMPTY when ill-typed
-    // (the `()` empty-set result the suite asserts). Modelled on `get-atoms` — `SeqType(ATOM)`
-    // return + multivalued so the List composes as a result bag. Impure (reads the `:` facts in
-    // the space), so excluded from memoization in Emitter.impureGrounded.
+    // `get-type` — infer the MeTTa type of its argument. Returns a bag: the type(s), or empty
+    // when ill-typed. Impure (reads the `:` facts), so listed in Emitter.impureGrounded.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
                 owner = "net/singularity/jetta/runtime/JettaProgram",
                 name = "get-type",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Ljava/util/List;",
-                // The argument must reach the type engine FULLY inert: a reducible application like
-                // `(drop (Cons 1 Nil))` or a constructor `(Cons 0 (Cons 1 Nil))` is type-checked as
-                // the un-reduced term, not evaluated first. Only `get-type` opts in — assertEqual /
-                // add-atom / match NEED their args reduced, so they keep the default behavior.
+                // Fully inert: `(drop (Cons 1 Nil))` is type-checked as written, not evaluated.
                 inertAtomParams = setOf(0)
             ),
             ArrowType(GroundedType.ATOM, SeqType(GroundedType.ATOM)),
@@ -500,9 +452,7 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // `get-type-space` — `get-type` against a named space. Space arg is Object (the baked
-    // `&`-name String convention every space-taking builtin reads); the atom arg is inert ATOM
-    // for the same reason as `get-type` — it is type-checked as written, not evaluated.
+    // `get-type-space` — `get-type` against a given space; the atom is inert, as for `get-type`.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -515,10 +465,9 @@ fun registerExternals(context: Context) {
             true
         )
     )
-    // `get-doc` / `help!` — documentation. The argument is ATOM (unreduced) so a documented
-    // symbol arrives as its Symbol and an application `(f a b)` as an inert Expression; get-doc
-    // queries the `@doc`/`:` facts in `&self` and returns a `@doc-formal` structure (or `Empty`),
-    // help! prints it. Both read the space / print, so impure (not memoizable).
+    // `get-doc` / `help!` — documentation. The argument is unreduced; get-doc reads the
+    // `@doc`/`:` facts in `&self` and returns a `@doc-formal` structure (or `Empty`), help!
+    // prints it. Both impure.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -541,11 +490,9 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // `set-watermark!` — ordered-top-level-semantics per-run prologue (compiler-internal; emitted
-    // only by FunctionRewriter.mkMain, never by users). Takes a `Grounded<Int>` fact-count (ATOM
-    // param so the literal passes through un-reduced) and sets JettaProgram.currentWatermark, so a
-    // run's `get-type`/`get-doc`/`typeCheckError` see only facts declared above it. Impure (side
-    // effect), so listed in Emitter.impureGrounded.
+    // `set-watermark!` — compiler-internal per-run prologue emitted by FunctionRewriter.mkMain.
+    // Takes a fact count and sets JettaProgram.currentWatermark, so a run's type and doc queries
+    // see only facts declared above it. Impure, so listed in Emitter.impureGrounded.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -559,10 +506,8 @@ fun registerExternals(context: Context) {
     )
     // `pragma!` — the reference's runtime mode flags. BOTH parameters are inert: `auto` /
     // `bare-minimal` are bare symbols that mean nothing as applications, and a numeric value must
-    // arrive as the literal. Answers the unit atom, so a top-level `!(pragma! …)` is a unit-valued
-    // run like the reference's. Registered at all because it was previously an unresolved head:
-    // `!(pragma! type-check auto)` compiled to inert data and set nothing (d5 passed BECAUSE of
-    // that). Impure, so listed in Emitter.impureGrounded. See Pragmas for what is acted on.
+    // arrive as the literal. Answers the unit atom, as the reference does. Impure, so listed in
+    // Emitter.impureGrounded. See Pragmas for which settings are acted on.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -577,15 +522,10 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // `nop` — run the argument, discard its value, yield `()`. ANY param so the argument is
-    // REDUCED (the effect happens); the unit result is what makes `!(nop (change-state! …))` a
-    // unit-valued top-level run in the hyperon test scripts.
-    //
-    // NOT a duplicate to delete, though the library defines `nop` too: it defines it at TWO
-    // arities, `(= (nop) ())` and `(= (nop $x) ())`, and one name compiles to one function whose
-    // parameters come from its first clause — so the library's `nop` is the nullary one and its
-    // unary clause is a dead branch. This builtin is what serves `(nop x)`; it can go once a name
-    // may carry clauses of several arities.
+    // `nop` — reduce the argument for its effect, yield `()`.
+    // Not a duplicate of the library's `nop`: the library defines it at two arities, and one name
+    // compiles to one function shaped by its first (nullary) clause, so this builtin serves
+    // `(nop x)`. It can go once a name may carry clauses of several arities.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -640,10 +580,8 @@ fun registerExternals(context: Context) {
                 name = "change-state!",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
             ),
-            // The new value is ANY, so it is REDUCED before being stored: hyperon's signature is
-            // `(-> (StateMonad $t) $t (StateMonad $t))` — the second parameter is a value, not a
-            // meta-Atom. With ATOM here `(change-state! $x (+ (get-state $x) 1))` stored the
-            // unevaluated expression, which (since it mentions `$x`) made the cell contain itself.
+            // The new value is ANY, so it is reduced before being stored: hyperon's signature is
+            // `(-> (StateMonad $t) $t (StateMonad $t))`, a value, not a meta-Atom.
             ArrowType(GroundedType.ATOM, GroundedType.ANY, GroundedType.ATOM),
             false
         )
@@ -659,9 +597,8 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // msort — sort a tuple (typically the result of `collapse`) into a canonical order so a
-    // nondeterministic bag can be compared against a literal. ANY param → the argument is
-    // reduced (the `collapse` runs) before sorting; single-valued (returns one Atom).
+    // msort — sort a tuple (typically a `collapse` result) into a canonical order so a
+    // non-deterministic bag can be compared against a literal.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -686,10 +623,8 @@ fun registerExternals(context: Context) {
             false
         )
     )
-    // eval — the JIT-eval primitive. `(eval (quote EXPR))` hands the inert EXPR to
-    // JettaJit, which compiles+loads+invokes it at call time and returns the result bag.
-    // The argument must arrive as DATA (hence `quote`): the param type Atom keeps the
-    // resolver from reducing it at the call site. Multivalued — returns a List<Atom>.
+    // eval — the JIT-eval primitive: JettaJit compiles, loads and invokes the data term at call
+    // time and returns the result bag.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -740,25 +675,16 @@ fun registerExternals(context: Context) {
             true
         )
     )
-    // `letMatch` — the runtime of MeTTa's Form-2 pattern-`let` (`(let (List $t) VALUE BODY)`),
-    // emitted by LetRewriter. The pattern (arg 0) is ATOM so it arrives as unreduced data
-    // (`$t` a Variable); the value (arg 1) is ANY so its RHS is evaluated (e.g. `get-type`); the
-    // body (arg 2) is a lambda over the pattern's variables. Multivalued (`SeqType`) so it
-    // composes with the surrounding result-bag semantics. See JettaProgram.letMatch.
+    // `letMatch` — the runtime of a pattern-`let` (`(let (List $t) VALUE BODY)`), emitted by
+    // LetRewriter. The value is evaluated; the body is a lambda over the pattern's variables.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
                 owner = "net/singularity/jetta/runtime/JettaProgram",
                 name = "letMatch",
                 descriptor = "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;Ljava/lang/Object;Lnet/singularity/jetta/runtime/functions/JettaFunction;)Ljava/util/List;",
-                // The pattern is DATA and must reach the matcher exactly as written. Without this
-                // it took the ordinary `emitAtom` path, where a VARIABLE-HEADED pattern —
-                // `($head $tail)`, the dominant shape in the reference stdlib — is compiled as a
-                // var-head DISPATCH call (`JettaCallSite`) instead of an inert Expression: the
-                // "pattern" was dispatched at runtime and `letMatch` unified against its result,
-                // so every such match silently produced an empty bag. A symbol-headed pattern
-                // (`(P $a $b)`) escaped only because an unresolved Symbol head already lands on
-                // the data-constructor path.
+                // The pattern is data and must reach the matcher as written: otherwise a
+                // variable-headed pattern like `($head $tail)` compiles to a var-head dispatch call.
                 inertAtomParams = setOf(0)
             ),
             ArrowType(GroundedType.ATOM, GroundedType.ANY, ArrowType(GroundedType.ATOM, GroundedType.ATOM), SeqType(GroundedType.ATOM)),
@@ -797,9 +723,9 @@ fun registerExternals(context: Context) {
     )
     // `sealed` — rename every variable in the second argument except those listed in the first,
     // giving a template locally scoped variables. Both arguments INERT: the operation is on the
-    // terms as written. `atom-subst` — plain substitution; written natively because the reference
-    // definition relies on `chain` binding the variable that a VALUE names, which our `chain`→`let`
-    // lowering cannot express, so this shadows that rule. Both scalar.
+    // terms as written. `atom-subst` — plain substitution; native because the reference definition
+    // relies on `chain` binding the variable a value names, which the `chain`→`let` lowering
+    // cannot express.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -825,8 +751,8 @@ fun registerExternals(context: Context) {
         )
     )
     // `context-space` — the space the current evaluation happens in, which the reference stdlib
-    // threads explicitly into `metta` / `get-type-space` / `add-atom`. No args; answers with a
-    // Symbol naming the space, the form every space-taking builtin already accepts. Scalar.
+    // threads explicitly into `metta` / `get-type-space` / `add-atom`. Answers a Symbol naming
+    // the space, which every space-taking builtin accepts.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -839,10 +765,9 @@ fun registerExternals(context: Context) {
         )
     )
     // `_minimal-foldl-atom` — the grounded fold the reference `foldl-atom` stands on (and through
-    // it `add-atoms` / `add-reducts` / `for-each-in-atom`). All six arguments are INERT: two of
-    // them are VARIABLES naming the slots of the operation TEMPLATE, so `(+ $a $b)` must arrive as
-    // data rather than as arithmetic over unbound variables. Multivalued — a step that yields
-    // several results forks the fold. See JettaProgram._minimal-foldl-atom.
+    // it `add-atoms` / `add-reducts`). All arguments are inert: two are variables naming the slots
+    // of the operation template, so `(+ $a $b)` must arrive as data. Multivalued: a step with
+    // several results forks the fold.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -865,8 +790,7 @@ fun registerExternals(context: Context) {
     )
     // `get-metatype` — which of MeTTa's four kinds of atom the argument is (Symbol / Variable /
     // Expression / Grounded), as opposed to `get-type`, which reads the `:` declarations. The
-    // argument is INERT so `(get-metatype (+ 1 2))` is `Expression`, not the metatype of `3`.
-    // Scalar: exactly one metatype per atom.
+    // argument is inert so `(get-metatype (+ 1 2))` is `Expression`, not the metatype of `3`.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(
@@ -905,8 +829,7 @@ fun registerExternals(context: Context) {
     // FunctionRewriter. Args 0-2 (the then-branch parameter names, and the two atoms to unify)
     // are INERT: hyperon declares `unify` as `(-> Atom Atom Atom Atom %Undefined%)`, so neither
     // side is reduced, and either side may be the pattern. Args 3-4 are lambdas so only the taken
-    // branch is evaluated. Multivalued (`SeqType`) like `letMatch`, so the branch result composes
-    // with the surrounding result bag. See JettaProgram.unifyMatch.
+    // branch is evaluated.
     context.addSystemFunction(
         ResolvedSymbol(
             JvmMethod(

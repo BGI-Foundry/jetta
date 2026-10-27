@@ -101,12 +101,9 @@ fun emitLoadVar(
         return
     }
 
-    // The physical slot holds the param's DECLARED type; the usage type (`variable.type`)
-    // can differ — e.g. an Atom-typed param passed where a callee expects a primitive
-    // (`(solve $s:Atom $d:Atom)` calling `(gen $d:Int)`). Keying the load purely on the
-    // usage type would emit ILOAD over an Atom slot -> VerifyError. When the slot is a
-    // boxed/Atom reference but a numeric/boolean primitive is wanted, ALOAD the reference
-    // and unwrap+unbox it instead.
+    // The slot holds the param's DECLARED type; the usage type (`variable.type`) can differ,
+    // e.g. an Atom-typed param passed where a callee expects an Int. A broad-reference slot
+    // used as a primitive is loaded with ALOAD, then unwrapped and unboxed.
     val slotType = if (index >= 0) params.firstOrNull { it.name == variable.name }?.type else null
     val usage = variable.type
     val slotIsBroadRef = slotType == GroundedType.ATOM || slotType == GroundedType.ANY
@@ -118,26 +115,16 @@ fun emitLoadVar(
         unwrapGroundedToPrimitive(mv, usage as GroundedType)
         return
     }
-    // Same slot-vs-usage reconciliation, reference side: the slot holds the broad top `Atom`/
-    // `Any`, but this use site was resolved to the narrower `Expression` subtype (e.g. `$tail`
-    // bound from `cdr-atom : (-> Atom Atom)` then passed to a `(-> Expression …)` parameter).
-    // A bare ALOAD leaves an `Atom`, which the verifier rejects where `Expression` is required
-    // (Atom is a supertype, not a subtype) — downcast to the usage type.
+    // A broad `Atom`/`Any` slot used as the narrower `Expression` (e.g. a `cdr-atom` result
+    // passed to an `Expression` parameter): downcast.
     if (index >= 0 && slotIsBroadRef && usage == GroundedType.EXPRESSION) {
         mv.visitVarInsn(Opcodes.ALOAD, index)
         mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
         return
     }
-    // The reconciliation the other way round: the slot holds a PRIMITIVE and this use site wants
-    // the broad `Atom`/`Any` reference. A `let`-bound number referenced inside data is the case —
-    // `(let $a (+ $n 1) (let $x (superpose ($a $a)) $x))`, where the lift makes the outer `let` a
-    // lambda whose parameter is `Int` while the `$a`s inside the tuple resolved to `Atom`. ALOAD
-    // over an int slot is not a wrong value, it is an unverifiable method ("Bad local variable
-    // type"), so nothing downstream gets a chance to fix it up. Load the primitive and present it
-    // as the Atom the use site asked for: box, then wrap in `Grounded`.
-    //
-    // A `String` slot is deliberately not included: it is already a reference, so the load itself
-    // verifies, and wrapping it here would change how existing string paths reach Atom positions.
+    // A primitive slot used as a broad `Atom`/`Any` reference, e.g. the Int `$a` inside the data
+    // of `(let $a (+ $n 1) (superpose ($a $a)))`: box and wrap in `Grounded`. A `String` slot is
+    // excluded: it is already a reference, and string paths reach Atom positions on their own.
     if (index >= 0 && usage.isBroadRef() && slotType is GroundedType && slotType.isPrimitiveSlot()) {
         loadPrimitiveSlotAsGrounded(mv, slotType, index)
         return
@@ -166,11 +153,8 @@ fun emitLoadVar(
 }
 
 /**
- * Given a `Grounded` [net.singularity.jetta.compiler.frontend.ir.Atom] on the stack,
- * unwrap it to the raw boxed value (`Grounded.getValue()`) and unbox to [type]'s JVM
- * primitive. Used when a value that is an Atom at runtime — a destructured pattern
- * variable, or the result of a multivalued/structural-dispatch call — must be consumed
- * as a primitive (arithmetic, comparison, primitive return).
+ * Unwrap the `Grounded` atom on the stack (`Grounded.getValue()`) and unbox it to [type]'s
+ * JVM primitive, for an Atom-valued result consumed as a primitive.
  */
 fun unwrapGroundedToPrimitive(mv: MethodVisitor, type: GroundedType) {
     mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Grounded")
@@ -187,10 +171,9 @@ fun unwrapGroundedToPrimitive(mv: MethodVisitor, type: GroundedType) {
 /**
  * Read an `Object`-typed reference as a primitive [type], accepting either envelope: a `Grounded`
  * wrapping the value, or the bare box a call site produced from a computed primitive. That is the
- * `Any` calling convention — `(: r (-> Any Any))` / `(: r (-> Number Number))` — where
- * `(r (+ 1 2))` boxes an `Integer` into the slot while a value arriving as data is `Grounded`.
- * [unwrapGroundedToPrimitive] stays the path for `Atom`-typed slots, which hold Atoms by
- * construction; keeping the two apart leaves that (hot) path byte-identical.
+ * `Any` calling convention: `(r (+ 1 2))` boxes an `Integer` into the slot while a value
+ * arriving as data is `Grounded`. `Atom`-typed slots, which always hold Atoms, use the cheaper
+ * [unwrapGroundedToPrimitive].
  */
 fun unwrapReferenceToPrimitive(mv: MethodVisitor, type: GroundedType) {
     mv.visitMethodInsn(
@@ -328,15 +311,8 @@ fun Lambda.capturedVariables(): List<Variable> {
                 }
             }
 
-            // A nested lambda's OWN parameters are bound inside it, so they are not captures of
-            // the enclosing one. Both shapes of body have to say so: the non-Expression case used
-            // to pass `params` alone, which made `(\ ($b) $b)` — precisely what the innermost
-            // `let` of a nested `let` collapses to — report `$b` as captured by the lambda around
-            // it. The enclosing method then had a phantom leading capture parameter, and at the
-            // creation site `emitLoadVar` could not find `$b` among its own parameters and
-            // pushed the IR `Variable` object instead: "Type 'Variable' is not assignable to
-            // integer" at the `invokedynamic`, at class load. Nested `let`/`chain` — how the whole
-            // reference `stdlib.metta` is written — could not compile because of it.
+            // A nested lambda's own parameters are bound inside it, not captured: in
+            // `(\ ($b) $b)` nested in another lambda, `$b` is no capture of the outer one.
             is Lambda -> collect(params + atom.params, atom.body)
 
             else -> {}
@@ -360,9 +336,7 @@ fun emitLoadInt(mv: LocalVariablesSorter, value: Int) {
         3 -> mv.visitInsn(Opcodes.ICONST_3)
         4 -> mv.visitInsn(Opcodes.ICONST_4)
         5 -> mv.visitInsn(Opcodes.ICONST_5)
-        // BIPUSH/SIPUSH take a SIGNED byte/short operand, so they must only be used
-        // within their range — else the operand wraps (144 → -112). Widen past them to
-        // an LDC of the int constant. Covers negatives too (e.g. -1 → BIPUSH).
+        // BIPUSH/SIPUSH take a signed byte/short operand; anything wider needs LDC.
         in Byte.MIN_VALUE.toInt()..Byte.MAX_VALUE.toInt() -> mv.visitIntInsn(Opcodes.BIPUSH, value)
         in Short.MIN_VALUE.toInt()..Short.MAX_VALUE.toInt() -> mv.visitIntInsn(Opcodes.SIPUSH, value)
         else -> mv.visitLdcInsn(value)

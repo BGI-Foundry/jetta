@@ -17,24 +17,18 @@ import java.nio.file.Path
 import java.nio.file.Paths
 
 /**
- * Compile-time pass that turns `(import! &self <name>)` into actual module loading.
+ * Compile-time pass that makes the modules named by top-level `(import! <space> <module>)` Runs
+ * available to the compiler.
  *
- * For every top-level `Run` whose expression matches `(import! <space-ref> <module>)`,
- * the pass:
- *   - Asks [PrecompiledModuleResolver] whether the module is ALREADY COMPILED, and if so records
- *     it for linking and does nothing else — no source of it is read.
- *   - Otherwise resolves `<module>` to a sibling `.metta` under the importer's directory.
- *   - Recursively parses and processes that module the same way.
- *   - Stores the resulting [ParsedSource] in [cache] so the surrounding [net.singularity.jetta.compiler.Compiler]
- *     can add it to its compilation queue.
- *   - Removes the `import!` Run from the importer's source — it is purely a compile-time
- *     directive with no runtime equivalent.
+ * For each such Run the pass:
+ *   - Links the module if [PrecompiledModuleResolver] has it already compiled (no source is read).
+ *   - Otherwise resolves `<module>` to a sibling `.metta`, parses it and processes it recursively,
+ *     storing the result in [cache] for the compiler's queue.
+ *   - Keeps the `import!` Run itself: the import executes at runtime, in program order.
  *
- * Anything other than `&self` as the space reference is rejected with an
- * [ImportAsNotImplementedMessage]; cycles surface a [CyclicImportMessage]; unreadable
- * targets surface a [MissingModuleMessage]; names that don't match `[A-Za-z0-9_-]+`
- * surface an [InvalidModuleNameMessage]. Errors do not abort the pass — multiple
- * problems in one source are reported together.
+ * Cycles surface a [CyclicImportMessage]; unreadable targets a [MissingModuleMessage]; names not
+ * matching `[A-Za-z0-9_-]+` an [InvalidModuleNameMessage]. Errors do not abort the pass, so
+ * multiple problems in one source are reported together.
  */
 class ImportResolutionPass(
     private val parser: ParserFacade,
@@ -49,13 +43,10 @@ class ImportResolutionPass(
         const val SELF = "&self"
     }
 
-    /** Resolve all imports reachable from [source]. Returns a transformed [ParsedSource]
-     * with each `import!` Run replaced by the `!`-Runs the imported module would execute
-     * at load time, in source order. On cache hit (the module was already loaded earlier
-     * in the same compile) nothing is spliced, matching MeTTa's load-once semantics for
-     * import-time effects. Errors and cycles also splice nothing. Declarations from the
-     * imported module are not duplicated here — they live in [cache].`resolved` and are
-     * picked up by the surrounding compiler driver. */
+    /** Resolve all imports reachable from [source]. Each `import!` Run is kept and followed by
+     * the `!`-Runs the imported module executes at load time. On a cache hit, an error or a
+     * cycle nothing is spliced (import-time effects fire once). The module's declarations are
+     * not copied here; they live in [cache].`resolved`. */
     fun resolve(source: ParsedSource, sourcePath: Path): ParsedSource {
         val survivors = mutableListOf<Atom>()
         for (atom in source.code) {
@@ -64,14 +55,9 @@ class ImportResolutionPass(
                 survivors.add(atom)
                 continue
             }
-            // Runtime-ordered import (hyperon semantics): compile the target module and
-            // record the import edge so its `.jtsf` is listed in the manifest and loaded
-            // at `init`, then KEEP the `(import! …)` Run so it reaches codegen and executes
-            // in program order (JettaProgram.import! copies the module's atoms into the
-            // target space at that point). This replaces the old compile-time static merge,
-            // which could not honour the order-sensitive `match &self` asserts in c2_spaces.
-            // The imported module's own `!`-Runs are still spliced AFTER the import directive,
-            // so a module's load-time effects run once, in order, after its atoms are in place.
+            // Imports are runtime-ordered, as in hyperon: the `(import! …)` Run is kept and
+            // copies the module's atoms into the target space when it executes. The module's
+            // own `!`-Runs follow it, so they run once, after its atoms are in place.
             val splicedRuns = ensureModuleCompiled(request, sourcePath)
             survivors.add(atom)
             survivors.addAll(splicedRuns)
@@ -118,19 +104,12 @@ class ImportResolutionPass(
             return emptyList()
         }
 
-        // 2. Already compiled? Then LINK it: its interface tells the resolver what its functions
-        //    are and its `.jtsf` carries the atoms, so none of its source is read, rewritten or
-        //    generated here — which is the point.
-        //
-        //    Precedence, and the runtime mirrors it exactly (`JettaProgram.loadModuleSpace` looks
-        //    in the program's artifact directory before the compiler's jar): artifacts the user
-        //    pointed at explicitly, then the module's own SOURCE next to the importer, then a
-        //    module shipped with the compiler. So a program that carries its own `stdlib.metta`
-        //    gets that one, at both compile time and run time.
-        //
-        //    A linked module splices no `!`-runs: its load-time effects were compiled into its own
-        //    `__main`, which this program does not call. Nothing in the reference `stdlib.metta`
-        //    has one; a module that does needs its runs kept as source.
+        // 2. Already compiled? Then link it from its interface and `.jtsf`; no source is read.
+        //    Precedence (mirrored by `JettaProgram.loadModuleSpace` at runtime): explicitly given
+        //    artifacts, then the module's source next to the importer, then a module shipped
+        //    with the compiler.
+        //    A linked module splices no `!`-runs: they live in its own `__main`, which this
+        //    program does not call.
         val alreadyCompiled = precompiled.find(moduleName)
         if (alreadyCompiled != null && alreadyCompiled.overridesSource) {
             return linkModule(alreadyCompiled, importerPath)
@@ -175,15 +154,10 @@ class ImportResolutionPass(
             val resolved = resolve(parsed, targetPath)
             cache.resolved[targetPath] = resolved
             cache.imports.getOrPut(canonicalImporter) { mutableSetOf() }.add(targetPath)
-            // Clone each Run so the importer and the imported module's own __main hold
-            // distinct instances (they otherwise share `id` and mutable IR fields that
-            // later passes populate per-owner), and rebind `&self` to the MODULE's own space.
-            // A module's load-time effects belong to the module: moduleA's
-            // `!(import! &self f1_moduleC)`, spliced verbatim, imported moduleC into the
-            // IMPORTER instead — so `g` was reachable from &self at line 1 of f1_imports even
-            // though moduleA reaches &self only at :61. Runs spliced from a deeper module were
-            // already rebound during that module's own resolve, so only the `&self`s this
-            // module wrote itself are left to rewrite here.
+            // Clone each Run so the importer and the module's own __main hold distinct
+            // instances (they share `id` and per-owner mutable IR fields otherwise), and rebind
+            // `&self` to the module's own space: a module's load-time effects belong to it.
+            // Runs spliced from a deeper module were already rebound by that module's resolve.
             return resolved.code.filterIsInstance<Run>()
                 .map { Run(rebindSelf(it.expression, moduleName) as Expression, it.position) }
         } finally {

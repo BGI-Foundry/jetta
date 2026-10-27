@@ -93,9 +93,8 @@ object ManifestSerializer {
      */
     fun parse(jsonString: String, origin: String = "<manifest>"): ManifestV2 {
         val path = origin
-        // Probe version first so a v1 file (where `version` is the string "1.0" and
-        // `kind` is absent) errors with a clear message rather than a deserialization
-        // crash from the Int-typed v2 schema.
+        // Probe the version first so a v1 file (`version` the string "1.0") gets a clear error
+        // instead of a schema deserialization failure.
         val rootEl = json.parseToJsonElement(jsonString)
         if (rootEl !is JsonObject) {
             throw IncompatibleManifestException("manifest at $path is not a JSON object")

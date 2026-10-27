@@ -10,7 +10,7 @@ import net.singularity.jetta.compiler.frontend.resolve.ModuleInterfaceEntry
  *
  * Both halves are needed to import it. The entries let a call site link; the atoms are what the
  * resolver, the pattern indexer and a reflective `match &self` see, and what the runtime `import!`
- * copies into the target space. Nothing here holds the compiled code — that is a class the runtime
+ * copies into the target space. The compiled code itself is a class the runtime
  * loads by the name the entries carry.
  */
 data class PrecompiledModule(
@@ -18,13 +18,11 @@ data class PrecompiledModule(
     val entries: List<ModuleInterfaceEntry>,
     val atoms: List<Expression>,
     /**
-     * Whether this build of the module beats the module's SOURCE sitting next to the importer.
+     * Whether this build of the module beats the module's source sitting next to the importer.
      *
-     * True for artifacts the user pointed at explicitly (`--module-path`) — that is what asking
-     * for them means. False for a module SHIPPED with the compiler, which is a fallback: a program
-     * that carries its own `stdlib.metta` gets its own, and the runtime agrees, because it looks in
-     * the program's artifact directory before the compiler's jar. Compile time and run time have
-     * to pick the same module, and this is the knob that keeps the two orders aligned.
+     * True for artifacts the user pointed at explicitly (`--module-path`); false for a module
+     * shipped with the compiler, which is only a fallback. Must agree with the runtime's lookup
+     * order (program artifact directory before the compiler's jar).
      */
     val overridesSource: Boolean = true,
 )
@@ -43,7 +41,7 @@ interface PrecompiledModuleResolver {
     fun find(name: String): PrecompiledModule?
 
     companion object {
-        /** Resolves nothing — the default, so an unconfigured compile behaves exactly as before. */
+        /** Resolves nothing — the default for an unconfigured compile. */
         val NONE: PrecompiledModuleResolver = object : PrecompiledModuleResolver {
             override fun find(name: String): PrecompiledModule? = null
         }

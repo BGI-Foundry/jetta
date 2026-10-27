@@ -8,9 +8,8 @@ class Grounded<T>(val value: T, override val position: SourcePosition? = null) :
             is Boolean -> GroundedType.BOOLEAN
             is Double -> GroundedType.DOUBLE
             is String -> GroundedType.STRING
-            // Any other object is an opaque grounded value (e.g. a runtime state cell) — a
-            // plain reference with no primitive unboxing. This is the whole point of a
-            // "grounded" atom: wrap a foreign object and carry it through as an Atom.
+            // Any other object (e.g. a runtime state cell) is an opaque grounded value carried
+            // as a plain reference.
             else -> GroundedType.ATOM
         }
 
@@ -24,9 +23,7 @@ class Grounded<T>(val value: T, override val position: SourcePosition? = null) :
 
     override fun hashCode(): Int = value.hashCode()
 
-    // A grounded Bool renders as the MeTTa boolean True/False (matching hyperon, where True/
-    // False ARE the grounded-Bool values), not Kotlin's lowercase true/false. Every other
-    // grounded value prints its own toString.
+    // A grounded Bool renders as MeTTa's True/False, as in hyperon.
     override fun toString(): String = when (value) {
         is Boolean -> if (value) "True" else "False"
         else -> value.toString()

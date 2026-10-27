@@ -8,13 +8,9 @@ import net.singularity.jetta.compiler.frontend.ir.Symbol
 /**
  * A top-level `!`-run answered an `(Error …)` term, which ends the program.
  *
- * The reference interpreter has no exception for this — it flips its runner into
- * `MettaRunnerMode::TERMINATE` and stops reading the script. A compiled program has no
- * interpreter loop to flip, so the equivalent is a throw out of `__main`: every later run is
- * a call that never happens, which is exactly "the script stops here".
- *
- * It carries the error atom itself rather than only a rendered message, so a host embedding a
- * compiled program can inspect the term the way the reference inspects its result vector.
+ * The reference switches its runner to `MettaRunnerMode::TERMINATE`; the compiled equivalent is
+ * a throw out of `__main`, so the later runs never execute. Carries the error atom itself so a
+ * host can inspect the term.
  */
 class MettaError(val error: Any?) : RuntimeException("$error")
 
@@ -33,10 +29,7 @@ object Errors {
     /**
      * Whether [value] is an error term: an expression whose head is the symbol `Error`.
      *
-     * Deliberately SHALLOW, matching hyperon's `atom_is_error`: `(foo (Error …))` is an ordinary
-     * term that happens to contain an error, and a program is free to build and pass one around
-     * (`if-error` and `return-on-error` exist precisely to inspect such values). Only an error in
-     * the RESULT position is the run's own failure.
+     * Deliberately shallow, matching hyperon's `atom_is_error`: `(foo (Error …))` is ordinary data.
      */
     @JvmStatic
     fun isError(value: Any?): Boolean {
@@ -46,9 +39,8 @@ object Errors {
     }
 
     /**
-     * The first error term in a run's result, or `null` when there is none. A multivalued run
-     * answers a bag, and hyperon terminates when ANY element of it is an error
-     * (`result.iter().any(atom_is_error)`), so the bag is searched rather than tested as a whole.
+     * The first error term in a run's result, or `null`. A multivalued result is searched element
+     * by element: hyperon terminates when any element is an error.
      */
     @JvmStatic
     fun firstError(value: Any?): Any? = when (value) {
@@ -61,24 +53,16 @@ object Errors {
      * What a top-level `!`-run throws when it runs out of stack — the answer generated
      * `__main_<k>` gives from its `StackOverflowError` handler.
      *
-     * With no `max-stack-depth` asked for, the original error is handed back unchanged: the
-     * reference has no bound either unless a program sets one, and a `StackOverflowError` with its
-     * own stack trace is the more useful report of a runaway recursion we did not promise to
-     * bound. With a bound asked for, the run answers the reference's own term,
-     * `(Error <run> StackOverflow)`, which then ENDS the program the way any top-level error does.
+     * With no `max-stack-depth` set, the original `StackOverflowError` is returned unchanged.
+     * With a bound set, the run answers `(Error <run> StackOverflow)`, which ends the program like
+     * any top-level error.
      *
-     * ►► The bound's UNIT diverges, deliberately. The reference counts MINIMAL-MeTTa
-     * instructions on its own heap-allocated stack (`interpreter.rs`, and its comment lists three
-     * further imprecisions: the check fires only at the next MeTTa call, and `case`/`collapse`
-     * restart the counter). Measured from its own test, `max-stack-depth 200` allows about SIX
-     * levels of `(fac $n)` — roughly 33 instructions per call. Compiled code has no such
-     * granularity: one MeTTa call is one JVM frame. So `max-stack-depth N` here bounds N MeTTa
-     * CALLS, enforced by the thread's stack (see `DeepStack`), and honouring N exactly would mean
-     * a counter in every function's prologue — the per-call cost this compiler learned not to pay.
+     * The bound's unit diverges deliberately: the reference counts minimal-MeTTa instructions
+     * (`max-stack-depth 200` ≈ six levels of `fac`); here N bounds MeTTa calls, enforced by the
+     * thread's stack size (see `DeepStack`) rather than a counter in every prologue.
      *
-     * The term is the run as the compiler rendered it, carried as a `Grounded` string: the
-     * reference puts the inner `(metta …)` frame's atom there, which a compiled program does not
-     * have, and its own test binds that position to a variable and ignores it.
+     * `<run>` is the compiler's rendering of the run, as a `Grounded` string; the reference puts
+     * an inner `(metta …)` frame there, which compiled code does not have.
      */
     @JvmStatic
     fun stackOverflow(error: StackOverflowError, run: String): Throwable {
@@ -89,15 +73,9 @@ object Errors {
     /**
      * Called by generated `__main` on the result of every top-level `!`-run, in order.
      *
-     * An error stops the program, as it stops the reference script: hyperon records the error
-     * result and switches to `TERMINATE`, so the runs below it are never evaluated. Verified on
-     * `metta-repl`: `!(println! first)` `!(+ 5 "S")` `!(println! third)` prints `first` and the
-     * error, and never `third`.
-     *
-     * The LAST run is checked too even though nothing follows it. Termination is only half of the
-     * semantics — the other half is that the error is the program's visible outcome, which is how
-     * the reference's own output is judged (an `(Error …)` printed at top level means the file
-     * failed). Letting a trailing error pass silently is what made a false pass possible before.
+     * An error stops the program, as it stops the reference script: `!(println! first)`
+     * `!(+ 5 "S")` `!(println! third)` prints `first` and the error, never `third`. The last run is
+     * checked too, since the error is then the program's visible outcome.
      */
     @JvmStatic
     fun checkRunResult(value: Any?) {

@@ -18,9 +18,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * own [JettaFunction] interface (SAM `apply(Object[]) -> Object`) and uses
  * hidden classes throughout (no metaspace bloat on repeated definition).
  *
- * Same machinery will back the JIT-eval call site once it lands; the bootstrap
- * receives an `implMethod` handle and produces a `CallSite` whose target
- * constructs a [JettaFunction] instance with captures bound.
+ * The bootstrap receives an `implMethod` handle and produces a `CallSite` whose
+ * target constructs a [JettaFunction] instance with captures bound.
  */
 object JettaLambdaMetafactory {
     private val counter = AtomicInteger(0)
@@ -216,12 +215,9 @@ object JettaLambdaMetafactory {
             Long::class.javaPrimitiveType -> unboxPrimitive(mv, "java/lang/Number", "longValue", "()J")
             Double::class.javaPrimitiveType -> unboxPrimitive(mv, "java/lang/Number", "doubleValue", "()D")
             Float::class.javaPrimitiveType -> unboxPrimitive(mv, "java/lang/Number", "floatValue", "()F")
-            // A MeTTa boolean flowing into a `Bool`-typed lambda parameter is represented
-            // heterogeneously: the bare symbol True/False, a Grounded<Boolean>, or a raw
-            // java.lang.Boolean (which one depends on which producer stage it came through —
-            // e.g. an `(and …)` conjunct wraps its result in Grounded to fit an Atom-typed
-            // map? stage). A hard CHECKCAST to java/lang/Boolean rejects the first two. Route
-            // through JettaProgram.isTruthy, which accepts all three and yields the primitive Z.
+            // A boolean arrives as the symbol True/False, a Grounded<Boolean>, or a raw
+            // java.lang.Boolean, depending on the producer; JettaProgram.isTruthy accepts all
+            // three and yields the primitive Z, where a CHECKCAST would reject the first two.
             Boolean::class.javaPrimitiveType -> mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
                 "net/singularity/jetta/runtime/JettaProgram",
