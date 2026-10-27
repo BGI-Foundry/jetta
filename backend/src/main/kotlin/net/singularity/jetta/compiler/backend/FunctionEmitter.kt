@@ -368,9 +368,7 @@ class FunctionEmitter(
                             // absorbing, so surface it as the comparison's value instead of
                             // comparing a `(Error …)` atom against the other operand.
                             !doReturn && runtimeErrorableOperands(atom).isNotEmpty() -> {
-                                emitComparisonWithArgErrorCheck(
-                                    mv, atom, runtimeErrorableOperands(atom), exit
-                                )
+                                emitComparisonWithTypeCheck(mv, atom, runtimeErrorableOperands(atom), exit)
                                 return
                             }
 
@@ -379,7 +377,7 @@ class FunctionEmitter(
                             // runtime. Only in a value position, where an `(Error …)` and a
                             // `Grounded<Bool>` are interchangeable; the tail keeps the primitive.
                             !doReturn && needsRuntimeComparisonTypeCheck(atom.atoms.drop(1)) -> {
-                                emitComparisonWithTypeCheck(mv, atom, exit)
+                                emitComparisonWithTypeCheck(mv, atom, listOf(atom), exit)
                                 return
                             }
 
@@ -904,13 +902,7 @@ class FunctionEmitter(
             "(Ljava/lang/String;[Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Expression;",
             false,
         )
-        mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "net/singularity/jetta/runtime/JettaProgram",
-            "typeCheckError",
-            "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
-            false,
-        )
+        emitTypeCheckErrorCall(mv)
         val cont = Label()
         mv.visitInsn(Opcodes.DUP)
         mv.visitJumpInsn(Opcodes.IFNULL, cont)
@@ -2270,13 +2262,8 @@ class FunctionEmitter(
             operands.none { it is Variable } &&
             numericCompareType(operands[0], operands[1]) == null
 
-    /**
-     * A value-position structural `==`/`!=` guarded by `JettaProgram.typeCheckError`: a non-null
-     * `(Error …)` is the value, null falls through to the Bool comparison. Both edges leave one
-     * Atom. Only for `doReturn == false`; jumps to [exit] if given.
-     */
-    private fun emitComparisonWithTypeCheck(mv: LocalVariablesSorter, atom: Expression, exit: Label?) {
-        emitQuote(mv, atom)
+    /** Calls `JettaProgram.typeCheckError` on the Atom on the stack: an `(Error …)` atom or null. */
+    private fun emitTypeCheckErrorCall(mv: LocalVariablesSorter) {
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
             RuntimeNames.JETTA_PROGRAM,
@@ -2284,51 +2271,38 @@ class FunctionEmitter(
             "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
             false,
         )
-        val wellTyped = Label()
-        val join = Label()
-        mv.visitInsn(Opcodes.DUP)
-        mv.visitJumpInsn(Opcodes.IFNULL, wellTyped)
-        mv.visitJumpInsn(Opcodes.GOTO, join) // the Error atom on the stack IS the result
-        mv.visitLabel(wellTyped)
-        mv.visitInsn(Opcodes.POP) // drop the null
-        // Wrap the primitive Bool so both edges into [join] carry an Atom; the caller returns
-        // before emitAtom's own boxing.
-        emitIf(mv, listOf(atom, Grounded(true), Grounded(false)), null, false)
-        wrapValueOnStackInGrounded(GroundedType.BOOLEAN)
-        mv.visitLabel(join)
-        if (exit != null) mv.visitJumpInsn(Opcodes.GOTO, exit)
     }
 
     /**
-     * Errors are absorbing: a comparison whose operand is an `(Error …)` is that error. Unlike
-     * [firstStaticArgError], the verdict depends on `:` facts in the space, so `(== 4 (+ ln 2))` is
-     * `False` above `(: ln LN)` and the operand's error below it. Each errorable operand is checked
-     * via [net.singularity.jetta.runtime.JettaProgram.typeCheckError]; the first non-null answer is
-     * the result. Value position only; the Bool edge is wrapped so both edges carry an Atom.
+     * Type-checks the surface form of [term] at runtime: an `(Error …)` answer is left on the stack
+     * and jumps to [join] as the result; a well-typed term falls through with the stack unchanged.
      */
-    private fun emitComparisonWithArgErrorCheck(
+    private fun emitTypeCheckOrJump(mv: LocalVariablesSorter, term: Atom, join: Label) {
+        emitQuote(mv, term)
+        emitTypeCheckErrorCall(mv)
+        val wellTyped = Label()
+        mv.visitInsn(Opcodes.DUP)
+        mv.visitJumpInsn(Opcodes.IFNULL, wellTyped)
+        mv.visitJumpInsn(Opcodes.GOTO, join)
+        mv.visitLabel(wellTyped)
+        mv.visitInsn(Opcodes.POP)
+    }
+
+    /**
+     * A value-position `==`/`!=` guarded by runtime type checks of [checked] (the comparison itself,
+     * or its errorable operands): the first `(Error …)` is the value, otherwise the Bool comparison,
+     * wrapped so both edges carry an Atom. Errors are absorbing, and the verdict depends on `:` facts
+     * in the space, so `(== 4 (+ ln 2))` is `False` above `(: ln LN)` and the operand's error below
+     * it. Jumps to [exit] if given.
+     */
+    private fun emitComparisonWithTypeCheck(
         mv: LocalVariablesSorter,
         atom: Expression,
-        operands: List<Expression>,
-        exit: Label?
+        checked: List<Expression>,
+        exit: Label?,
     ) {
         val join = Label()
-        operands.forEach { operand ->
-            emitQuote(mv, operand)
-            mv.visitMethodInsn(
-                Opcodes.INVOKESTATIC,
-                RuntimeNames.JETTA_PROGRAM,
-                "typeCheckError",
-                "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
-                false,
-            )
-            val wellTyped = Label()
-            mv.visitInsn(Opcodes.DUP)
-            mv.visitJumpInsn(Opcodes.IFNULL, wellTyped)
-            mv.visitJumpInsn(Opcodes.GOTO, join) // the Error atom on the stack IS the result
-            mv.visitLabel(wellTyped)
-            mv.visitInsn(Opcodes.POP) // drop the null and try the next operand
-        }
+        checked.forEach { emitTypeCheckOrJump(mv, it, join) }
         emitIf(mv, listOf(atom, Grounded(true), Grounded(false)), null, false)
         wrapValueOnStackInGrounded(GroundedType.BOOLEAN)
         mv.visitLabel(join)
@@ -2350,21 +2324,8 @@ class FunctionEmitter(
         name: String,
         arguments: List<Atom>,
     ) {
-        emitQuote(mv, atom)
-        mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            RuntimeNames.JETTA_PROGRAM,
-            "typeCheckError",
-            "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
-            false,
-        )
-        val wellTyped = Label()
         val join = Label()
-        mv.visitInsn(Opcodes.DUP)
-        mv.visitJumpInsn(Opcodes.IFNULL, wellTyped)
-        mv.visitJumpInsn(Opcodes.GOTO, join) // the Error atom on the stack IS the result
-        mv.visitLabel(wellTyped)
-        mv.visitInsn(Opcodes.POP) // drop the null
+        emitTypeCheckOrJump(mv, atom, join)
         emitCall(mv, name, arguments, atom.resolved)
         mv.visitLabel(join)
     }
@@ -2375,21 +2336,8 @@ class FunctionEmitter(
      * read under the run's watermark: `(+ ln 2)` is unreduced above `(: ln LN)`, an error below.
      */
     private fun emitInertArithmeticWithTypeCheck(mv: LocalVariablesSorter, atom: Expression) {
-        emitQuote(mv, atom)
-        mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            RuntimeNames.JETTA_PROGRAM,
-            "typeCheckError",
-            "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
-            false,
-        )
-        val unreduced = Label()
         val join = Label()
-        mv.visitInsn(Opcodes.DUP)
-        mv.visitJumpInsn(Opcodes.IFNULL, unreduced)
-        mv.visitJumpInsn(Opcodes.GOTO, join)
-        mv.visitLabel(unreduced)
-        mv.visitInsn(Opcodes.POP) // drop the null
+        emitTypeCheckOrJump(mv, atom, join)
         emitQuote(mv, atom)
         mv.visitLabel(join)
     }
