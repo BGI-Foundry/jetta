@@ -48,6 +48,7 @@ class Context private constructor(
     private val mapSymbol = mapImpl?.let { ResolvedSymbol(it, null, false) }
     private val flatMapSymbol = flatMapImpl?.let { ResolvedSymbol(it, null, false) }
     private val matchPatterns = mutableSetOf<Expression>()
+    private val typeInferrer = TypeInferrer(symbols, messageCollector)
 
     /**
      * Fork this resolved environment for JIT-eval. The durable symbol tables are shared
@@ -86,34 +87,6 @@ class Context private constructor(
     fun linkerTable(): List<ModuleInterfaceEntry> = symbols.linkerTable()
 
     private data class AtomWithTypeInfo(val atom: Atom, val info: Scope)
-
-    private data class Scope(
-        val functionDefinition: FunctionLike,
-        val parent: Scope? = null
-    ) {
-        val isProvided = functionDefinition.arrowType != null
-        val data = mutableMapOf<String, Atom?>()
-
-        init {
-            val arrowType = functionDefinition.arrowType
-            if (arrowType != null) {
-                data.putAll(functionDefinition.params.map { it.name }
-                    .zip(arrowType.types.dropLast(1)).toMap())
-            } else {
-                functionDefinition.params.forEach {
-                    data[it.name] = null
-                }
-            }
-        }
-
-        fun join(child: FunctionLike): Scope = Scope(child, parent = this)
-
-        operator fun get(variableName: String): Pair<FunctionLike, Atom?>? {
-            if (data.containsKey(variableName)) return functionDefinition to data[variableName]
-            if (parent == null) return null
-            return parent[variableName]
-        }
-    }
 
     private fun addResolvedFunction(owner: String, func: FunctionDefinition) {
         logger.debug { "Registered function: ${func.name} :: ${func.arrowType ?: "untyped"} (owner=$owner)" }
@@ -165,177 +138,6 @@ class Context private constructor(
 
     fun addSystemFunction(resolvedSymbol: ResolvedSymbol) = symbols.addSystemFunction(resolvedSymbol)
 
-    private fun inferType(atom: Atom, scope: Scope, suggestedType: Atom? = null) {
-        logger.trace { "Infer type for atom $atom" }
-        when (atom) {
-            is Expression -> inferTypeForExpression(atom, scope)
-            is Variable -> {
-                scope.data[atom.name]?.let {
-                    atom.type = it
-                }
-            }
-
-            is Grounded<*> -> {
-                if (atom.type == null) atom.type = when (atom.value) {
-                    is Int -> GroundedType.INT
-                    is Double -> GroundedType.DOUBLE
-                    is Boolean -> GroundedType.BOOLEAN
-                    else -> GroundedType.ATOM
-                }
-            }
-
-            is Symbol -> {
-                // Plain symbol constants (e.g., T, F) — type is Atom
-                atom.type = atom.type ?: GroundedType.ATOM
-            }
-
-            else -> TODO("atom=$atom")
-        }
-    }
-
-    private fun inferTypeForExpression(expression: Expression, scope: Scope) {
-        logger.trace { "Infer type for expression: $expression" }
-        if (expression.atoms.isEmpty()) {
-            expression.type = GroundedType.ATOM
-            return
-        }
-        when (val atom = expression.atoms[0]) {
-            is Symbol -> {
-                val functionName = atom.name
-                val resolvedSymbol = resolve(functionName)
-                if (resolvedSymbol != null) {
-                    expression.arguments().zip(resolvedSymbol.paramTypes())
-                        .forEach { (arg, type) ->
-                            when (arg) {
-                                is Variable -> {
-                                    // TODO: check previous value
-                                    scope.data[arg.name] = type
-                                }
-
-                                is Grounded<*> -> {
-                                    // A mismatched literal is left for the resolve pass to
-                                    // box or report.
-                                }
-
-                                is Expression -> inferTypeForExpression(arg, scope)
-
-                                is Lambda -> {
-                                    // FIXME: do nothing for now
-                                }
-
-                                is Symbol -> {
-                                    // FIXME: do nothing for now
-                                }
-
-                                // An operator passed as data — `(cons-atom + (1 2))` in a body:
-                                // the symbol has no type to infer here.
-                                is Special -> {}
-
-                                else -> TODO("it=$arg")
-                            }
-                        }
-                    expression.type = resolvedSymbol.arrowType().types.last()
-                } else {
-                    if (definedFunctions[functionName] == null) {
-                        messageCollector.add(CannotResolveSymbolMessage(functionName, expression.position))
-                        throw UndefinedSymbolException(functionName)
-                    }
-                }
-            }
-
-            is Special -> when (atom.value) {
-                Predefined.IF -> {
-                    val (_, cond, thenBranch, elseBranch) = expression.atoms
-                    inferType(cond, scope)
-                    inferType(thenBranch, scope)
-                    inferType(elseBranch, scope, thenBranch.type)
-                    inferType(thenBranch, scope, elseBranch.type)
-                    // TODO: check types of then and else
-                    // TODO: for simplicity now (should be unified)
-                    expression.type = thenBranch.type ?: elseBranch.type
-                }
-
-                Predefined.COND_EQ,
-                Predefined.COND_NEQ,
-                Predefined.COND_LT,
-                Predefined.COND_GT,
-                Predefined.COND_LE,
-                Predefined.COND_GE -> {
-                    val (_, lhs, rhs) = expression.atoms
-                    inferType(lhs, scope)
-                    inferType(rhs, scope)
-                    // Propagate a known side's type to an unknown side: `(== $v 5)` infers
-                    // `$v: Int`.
-                    if (lhs.type != null && rhs.type == null) {
-                        rhs.type = lhs.type
-                        if (rhs is Variable) scope.data[rhs.name] = lhs.type!!
-                    }
-                    if (lhs.type == null && rhs.type != null) {
-                        lhs.type = rhs.type
-                        if (lhs is Variable) scope.data[lhs.name] = rhs.type!!
-                    }
-                    expression.type = GroundedType.BOOLEAN
-                }
-
-                Predefined.TIMES, Predefined.MINUS, Predefined.PLUS,
-                Predefined.DIVIDE, Predefined.DIV, Predefined.MOD -> {
-                    val operands = expression.arguments()
-                    operands.forEach { inferType(it, scope) }
-                    inferArithmeticOperandTypes(atom.value, operands, scope)
-                }
-
-                Predefined.RUN_SEQ, Predefined.SEQ -> {
-                    expression.arguments().forEach { inferType(it, scope) }
-                    expression.type = expression.atoms.lastOrNull()?.type ?: GroundedType.ATOM
-                }
-
-                Predefined.MAP_, Predefined.FLAT_MAP_ -> { /* skip it */
-                }
-
-                Predefined.AND, Predefined.OR, Predefined.XOR, Predefined.NOT -> {
-                    expression.arguments().forEach {
-                        inferType(it, scope)
-                    }
-                    expression.type = GroundedType.BOOLEAN
-                }
-
-                Predefined.QUOTE -> {
-                    expression.type = GroundedType.ATOM
-                }
-
-                else -> TODO("atom=$atom")
-            }
-
-            is Lambda -> {
-                // Inline lambda application `((\ params body) args)`, e.g. a desugared `let`.
-                expression.atoms.drop(1).forEach { inferType(it, scope) }
-                expression.type = atom.returnType ?: GroundedType.ATOM
-            }
-
-            is Expression -> {
-                expression.atoms.forEach { inferType(it, scope) }
-                expression.type = GroundedType.ATOM
-            }
-
-            is Grounded<*> -> {
-                // A literal-headed expression — `(1 2 $d)` — is a data tuple, typed ATOM; its
-                // elements still need types for nested calls.
-                expression.atoms.forEach { inferType(it, scope) }
-                expression.type = GroundedType.ATOM
-            }
-
-            is Variable -> {
-                // Variable-headed application `($f x y)`: typed by the variable's ArrowType if
-                // any, otherwise ATOM; dispatched at run time by `JettaCallSite`.
-                expression.atoms.drop(1).forEach { inferType(it, scope) }
-                val arrow = atom.type as? ArrowType
-                expression.type = arrow?.types?.lastOrNull() ?: GroundedType.ATOM
-            }
-
-            else -> TODO("atom=$atom")
-        }
-    }
-
     fun resolve(source: ParsedSource): ParsedSource {
         cleanUp()
         return resolveRecursively(source)
@@ -352,7 +154,7 @@ class Context private constructor(
                 val numElements = unresolvedElements.size
                 logger.debug { "Type inference iteration $iteration: $numElements unresolved elements" }
                 unresolvedElements.forEach { (id, data) ->
-                    inferType(data.atom, data.info)
+                    typeInferrer.inferType(data.atom, data.info)
                     logger.debug { "  [$id] atom=${data.atom}, scope=${data.info}" }
                 }
                 unresolvedElements
@@ -453,157 +255,6 @@ class Context private constructor(
             }
         }
         return changed
-    }
-
-    /**
-     * Pin still-untyped variable operands of arithmetic to a numeric type, so an untyped
-     * `(+ $x $x)` infers `$x: Int`. `+ - *` are Int unless a sibling is Double; `div`/`mod` are
-     * Int. Both `.type` and `scope.data` are written, so [refineFunctionArrowTypes] can lift the
-     * type onto the parameter.
-     */
-    private fun inferArithmeticOperandTypes(op: String, operands: List<Atom>, scope: Scope) {
-        val numeric = when {
-            op == Predefined.DIV || op == Predefined.MOD -> GroundedType.INT
-            operands.any { it.type == GroundedType.DOUBLE } -> GroundedType.DOUBLE
-            else -> GroundedType.INT
-        }
-        operands.forEach {
-            if (it is Variable && it.type == null) {
-                it.type = numeric
-                scope.data[it.name] = numeric
-            }
-        }
-    }
-
-    /**
-     * Whether a grounded arithmetic op has a known non-numeric operand (`String`) — an eval-time
-     * type error; hyperon yields `(Error <expr> (BadArgType <pos> Number <actual>))`. The caller
-     * stamps such a node `ATOM`, where codegen emits the `(Error …)`.
-     */
-    private fun hasGroundedArithmeticTypeError(operands: List<Atom>): Boolean =
-        operands.any { it.type == GroundedType.STRING }
-
-    /**
-     * Whether an arithmetic operand can never be a number: a bare [Symbol] (`(+ ln 2)`) or a free
-     * run variable. hyperon leaves such an application unreduced, so the caller stamps it `ATOM`
-     * and codegen quotes it.
-     */
-    private fun hasUnreducibleArithmeticOperand(operands: List<Atom>, scope: Scope): Boolean =
-        operands.any { it is Symbol || isFreeRunVariable(it, scope) }
-
-    /**
-     * A variable with no binder at all: it occurs in a top-level `!`-run (`__main_N` has no
-     * parameters) and is not in scope, so `(> 4 (+ $x 2))` stays unreduced.
-     *
-     * Restricted to run functions: elsewhere an untyped variable is a parameter or a destructured
-     * binding (not in `scope.data` until pinned), which [inferArithmeticOperandTypes] must pin.
-     */
-    private fun isFreeRunVariable(atom: Atom, scope: Scope): Boolean =
-        atom is Variable && scope[atom.name] == null &&
-            (scope.functionDefinition as? FunctionDefinition)
-                ?.name?.startsWith(FunctionRewriter.MAIN) == true
-
-    /**
-     * An arithmetic form that cannot be computed — `(+ ln 2)`, see [hasUnreducibleArithmeticOperand].
-     * An enclosing comparison then stays inert as a whole: `(> 4 (+ ln 2))`. Tested structurally,
-     * not by the `ATOM` type, which many comparable operands legitimately have.
-     */
-    private fun isUnreducibleArithmetic(atom: Atom, scope: Scope): Boolean =
-        atom is Expression && arithmeticOpName(atom.atoms.firstOrNull()) != null &&
-            hasUnreducibleArithmeticOperand(atom.arguments(), scope)
-
-    /** The surface name of an arithmetic head, whether stored as [Special] or [Symbol]. */
-    private fun arithmeticOpName(head: Atom?): String? =
-        head.operatorName()?.takeIf { it in Predefined.ARITHMETIC_OPS }
-
-    /**
-     * `==`/`!=` are grounded `(-> $t $t Bool)`. Detects a statically known numeric-vs-`String`
-     * mismatch, which hyperon reports as `(Error <expr> (BadArgType <pos> Number String))`.
-     * Gradual or reference operand types are not flagged.
-     */
-    private fun hasGroundedComparisonTypeError(lhs: Atom, rhs: Atom): Boolean {
-        fun isNumeric(t: Atom?) =
-            t == GroundedType.INT || t == GroundedType.LONG || t == GroundedType.DOUBLE
-        val lt = lhs.type
-        val rt = rhs.type
-        return (lt == GroundedType.STRING && isNumeric(rt)) ||
-            (rt == GroundedType.STRING && isNumeric(lt))
-    }
-
-    /**
-     * Infer a function's return type from the result-position types in its body, unifying the
-     * branches of an `if`/Match. A self-recursive call still typed Atom/Any/null contributes
-     * nothing (least fixpoint), so gcd's `(if (== $b 0) $a (gcd $b (mod $a $b)))` yields Int.
-     * Returns the plain body type when no branch is informative.
-     */
-    private fun inferReturnFromBody(func: FunctionDefinition): Atom? {
-        val types = mutableListOf<Atom>()
-        collectResultTypes(func.body, func.name, types)
-        if (types.isEmpty()) return func.body.type
-        return types.reduce { acc, t -> unifyType(acc, t) }
-    }
-
-    private fun collectResultTypes(atom: Atom, funcName: String, acc: MutableList<Atom>) {
-        when (atom) {
-            is Expression -> {
-                val head = atom.atoms.firstOrNull()
-                if ((head as? Special)?.value == Predefined.IF && atom.atoms.size == 4) {
-                    collectResultTypes(atom.atoms[2], funcName, acc)
-                    collectResultTypes(atom.atoms[3], funcName, acc)
-                    return
-                }
-                val type = atom.type
-                val isSelfRecursive = (head as? Symbol)?.name == funcName
-                val isUnrefinedTop =
-                    type == null || type == GroundedType.ATOM || type == GroundedType.ANY
-                if (isSelfRecursive && isUnrefinedTop) return
-                type?.let { acc.add(it) }
-            }
-
-            is Match -> atom.branches.forEach { collectResultTypes(it.body, funcName, acc) }
-            else -> atom.type?.let { acc.add(it) }
-        }
-    }
-
-    /**
-     * A comparison forces both operands to a common type: an untyped variable opposite a concrete
-     * grounded type is pinned to it (`(== $m 0)` infers `$m: Int`). Atom-typed operands are left
-     * alone, and `(== $x Foo)` propagates nothing.
-     */
-    private fun propagateComparisonOperandType(lhs: Atom, rhs: Atom, scope: Scope) {
-        fun pin(variable: Atom, other: Atom) {
-            val t = other.type ?: return
-            if (t == GroundedType.ATOM || t == GroundedType.ANY) return
-            if (variable is Variable && variable.type == null) {
-                variable.type = t
-                scope.data[variable.name] = t
-            }
-        }
-        pin(lhs, rhs)
-        pin(rhs, lhs)
-    }
-
-    private fun collectVariableTypes(atom: Atom, result: MutableMap<String, Atom>) {
-        when (atom) {
-            is Variable -> {
-                if (atom.type != null && atom.type != GroundedType.ATOM) {
-                    result[atom.name] = atom.type!!
-                }
-            }
-
-            is Expression -> atom.atoms.forEach { collectVariableTypes(it, result) }
-            is Match -> atom.branches.forEach { branch ->
-                branch.cond?.let { collectVariableTypes(it, result) }
-                collectVariableTypes(branch.body, result)
-            }
-
-            is Lambda -> {
-                atom.params.forEach { collectVariableTypes(it, result) }
-                collectVariableTypes(atom.body, result)
-            }
-
-            else -> {}
-        }
     }
 
     /**
@@ -741,39 +392,6 @@ class Context private constructor(
             }
         }
         return isCompleted
-    }
-
-    /**
-     * Try to determine the body type from simple expressions.
-     * For Symbol constants (like T, F), the type is Atom.
-     */
-    private fun inferBodyType(body: Atom): Atom? {
-        return when (body) {
-            is Symbol -> GroundedType.ATOM
-            is Variable -> body.type
-            is Expression -> body.type
-            else -> null
-        }
-    }
-
-    /**
-     * For Match bodies, try to find a type from any branch that has a resolved type.
-     * Branches with Symbol constants (like T, F) are treated as Atom type.
-     */
-    private fun inferBodyTypeFromMatch(body: Atom): Atom? {
-        if (body !is Match) return null
-        for (branch in body.branches) {
-            if (branch.body.type != null) return branch.body.type
-            // A Symbol constant in a branch body should be Atom type
-            if (branch.body is Symbol) return GroundedType.ATOM
-            // A Variable with no inferred type defaults to Atom
-            if (branch.body is Variable) return GroundedType.ATOM
-        }
-        // If all branches are match calls returning SeqType, use that
-        for (branch in body.branches) {
-            if (branch.body is Expression && branch.body.type is SeqType) return branch.body.type
-        }
-        return null
     }
 
     private fun resolveSource(source: ParsedSource) {
@@ -1373,54 +991,14 @@ class Context private constructor(
         return SeqType(elementType ?: GroundedType.ATOM, expression.position)
     }
 
-    private fun unifyType(lhsType: Atom?, rhsType: Atom): Atom {
-        if (lhsType == null || lhsType == rhsType) return rhsType
-        return GroundedType.ANY // FIXME: too narrow, please introduce NUMBER
-    }
-
-    // The more specific of two element types (Atom/ANY lose to a concrete type); conflicting
-    // concrete types fall back to unifyType (ANY).
-    private fun mostSpecificElementType(a: Atom, b: Atom): Atom = when {
-        a == b -> a
-        a == GroundedType.ATOM || a == GroundedType.ANY -> b
-        b == GroundedType.ATOM || b == GroundedType.ANY -> a
-        else -> unifyType(a, b)
-    }
-
-    // True for a `(seq …)` produced by rewriteIf's homogenization of a scalar `if` arm —
-    // the arm whose element type should be re-pinned to match the other (List) arm.
-    private fun Atom.isSeqArtifact(): Boolean =
-        this is Expression && atoms.isNotEmpty() &&
-                (atoms[0] as? Special)?.value == Predefined.SEQ
-
     fun resolve(name: String): ResolvedSymbol? = symbols.resolve(name)
 
     /** Resolve a call head knowing how many arguments the call site passes; see [SymbolTable.resolve]. */
     fun resolve(name: String, arity: Int): ResolvedSymbol? = symbols.resolve(name, arity)
-
-    /**
-     * Whether the enclosing scope's result must be a concrete JVM value that an inert Expression
-     * cannot stand in for. Gates the "can not resolve symbol" diagnostic: an undefined head is
-     * data in MeTTa, but `(: bar (-> Int)) (= (bar) (foo 1 2))` cannot represent it.
-     */
-    private fun demandsGroundedResult(scope: Scope): Boolean =
-        when (scope.functionDefinition.returnType) {
-            GroundedType.INT,
-            GroundedType.LONG,
-            GroundedType.DOUBLE,
-            GroundedType.BOOLEAN,
-            GroundedType.STRING -> true
-
-            else -> false
-        }
 
     private object Visibility {
         const val SELF = "&self"
         const val IMPORT = "import!"
         const val RUN_PREFIX = "${FunctionRewriter.MAIN}_"
     }
-
-    private fun ResolvedSymbol.paramTypes(): List<Atom> =
-        arrowType().types.dropLast(1)
-
 }
