@@ -31,7 +31,7 @@ The `frontend` module generates the ANTLR parser from `frontend/antlr/Jetta.g4` 
 Eight Gradle modules; the pipeline is one direction:
 
 - **frontend-api** — IR types and contracts (`Atom`, `Expression`, `Symbol`, `Variable`, `Grounded`, `Lambda`, `FunctionDefinition`, `Run`, `BoundAtom`; arrow types). No implementation. Both `frontend` and `backend` consume this; the runtime references it for atom values.
-- **frontend** — ANTLR parser (`AntlrParserFacadeImpl`, `JettaVisitorImpl`), rewriter chain, resolver/type-inference (`Context`).
+- **frontend** — ANTLR parser (`AntlrParserFacadeImpl`, `JettaVisitorImpl`), rewriter chain (`FunctionRewriter` with its parts `MatchTemplateLowering`, `UnifyLowering`, `MetaUseWalker`, `ClauseAnalysis`), resolver/type-inference (`Context` over a `SymbolTable`, with `TypeInferrer`/`TypeRules`, `ExecutableCallValidator` and `ResolvePasses`).
 - **backend** — ASM bytecode emission (`Emitter`; `FunctionEmitter`, which dispatches to its parts `ValueEmitter`, `CallEmitter`, `OperatorEmitter`, `MatchEmitter`, `TypeGuardEmitter` over a shared `EmitScope`; `LambdaEmitter`, `Externals`).
 - **runtime** — execution support: `JettaProgram`, `Matcher`, and the `space/` package (`SpaceImpl`, `IndexerImpl`, packed binary serialization).
 - **compiler** — orchestrator + CLI (`Main.kt`, `Compiler.kt`); produces the shadow jar.
