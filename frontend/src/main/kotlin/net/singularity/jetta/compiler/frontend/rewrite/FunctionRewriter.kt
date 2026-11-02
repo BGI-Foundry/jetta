@@ -35,6 +35,8 @@ class FunctionRewriter(
     private val inertParamsOf: (String) -> Set<Int> = { emptySet() },
 ) : Rewriter {
     private val typeInfo = mutableMapOf<String, Atom>()
+    private val metaUses = MetaUseWalker({ it in patterns }, isReducibleName, inertParamsOf)
+    private val unifyLowering = UnifyLowering(metaUses, isReducibleName)
 
     /**
      * Per function, the parameter indices its `(: f (-> …))` declaration writes literally as `Atom`
@@ -379,7 +381,7 @@ class FunctionRewriter(
             val atomResult = name in literalAtomResults
             patterns[name] = patterns.getValue(name).mapTo(mutableListOf()) { clause ->
                 val forced = chosen.mapTo(mutableSetOf()) { (clause.pattern.atoms[it + 1] as Variable).name }
-                val value = walkMetaUses(clause.value, true, atomResult, held) { v, isTerm ->
+                val value = metaUses.walkMetaUses(clause.value, true, atomResult, held) { v, isTerm ->
                     if (!isTerm && v.name in forced) Expression(Symbol(Predefined.FORCE), v) else v
                 }
                 // A forced value is a bag, so a `superpose` tuple holding one becomes a union.
@@ -405,7 +407,7 @@ class FunctionRewriter(
             val clauses = patterns[name] ?: continue
             if (clauses.any { c -> c.raw == null || mentionsAny(c.raw, MINIMAL_METTA_STEPS) }) continue
             if (annotations[name].orEmpty().contains(PredefinedAtoms.MULTIVALUED)) continue
-            if (!clausesAreMutuallyExclusive(clauses)) continue
+            if (!clausesAreMutuallyExclusive(clauses.map { it.pattern })) continue
             if ((typeInfo[name] as? ArrowType)?.types?.dropLast(1)?.any { it is ArrowType } == true) continue
             patterns[name] = clauses.mapTo(mutableListOf()) { c ->
                 if (c.raw is Expression) c.copy(value = quoteAtom(c.raw)) else c
@@ -436,7 +438,7 @@ class FunctionRewriter(
         val uses = MetaUses()
         clauses.forEach { clause ->
             val names = usable.associateBy { (clause.pattern.atoms[it + 1] as Variable).name }
-            walkMetaUses(clause.value, true, atomResult, held, { uses.opaqueNames += it }) { v, isTerm ->
+            metaUses.walkMetaUses(clause.value, true, atomResult, held, { uses.opaqueNames += it }) { v, isTerm ->
                 if (isTerm) names[v.name]?.let { uses.term += it }
                 v
             }
@@ -454,78 +456,13 @@ class FunctionRewriter(
         val opaqueNames = mutableSetOf<String>()
     }
 
-    /**
-     * Visit every variable occurrence of [atom], telling [onUse] whether it sits in a TERM position
-     * (`true`) or a VALUE position, and rebuild the atom from what [onUse] returns — a parameter
-     * [held] by a function of this file is a term position, like a builtin's inert one. [resultPos]:
-     * the occurrence is (part of) what the function returns; with [atomResult] such an occurrence
-     * is a term. A form that binds pattern variables is not descended — its variables are reported
-     * through [onOpaque], so the parameter can be left on the existing path.
-     */
-    private fun walkMetaUses(
-        atom: Atom,
-        resultPos: Boolean,
-        atomResult: Boolean,
-        held: Map<String, Set<Int>>,
-        onOpaque: (String) -> Unit = {},
-        onUse: (Variable, Boolean) -> Atom,
-    ): Atom {
-        fun walk(a: Atom, res: Boolean): Atom = walkMetaUses(a, res, atomResult, held, onOpaque, onUse)
-        fun asTerm(a: Atom): Atom { a.variableNames().forEach { onOpaque(it) }; return a }
-        return when (atom) {
-            is Variable -> onUse(atom, resultPos && atomResult)
-            is Expression -> {
-                val atoms = atom.atoms
-                val head = atoms.firstOrNull() ?: return atom
-                val headName = (head as? Symbol)?.name ?: (head as? Special)?.value
-                when {
-                    headName == Predefined.QUOTE -> {
-                        atoms.drop(1).forEach { sub -> termUses(sub, onUse) }
-                        atom
-                    }
-                    headName == Predefined.IF && atoms.size == 4 ->
-                        atom.copy(listOf(head, walk(atoms[1], false), walk(atoms[2], resultPos), walk(atoms[3], resultPos)))
-                    headName == "let" && atoms.size == 4 && atoms[1] is Variable ->
-                        atom.copy(listOf(head, atoms[1], walk(atoms[2], false), walk(atoms[3], resultPos)))
-                    head is Variable -> atom.copy(listOf(head) + atoms.drop(1).map { walk(it, false) })
-                    headName != null && (headName in PATTERN_BINDING_HEADS || headName.startsWith("match")) ->
-                        asTerm(atom)
-                    headName != null && head is Symbol && !(headName in patterns || isReducibleName(headName)) ->
-                        // a data constructor: evaluated where it stands, element by element
-                        atom.copy(atoms.map { walk(it, resultPos) })
-                    head is Symbol || head is Special -> {
-                        val inert = when {
-                            head !is Symbol -> emptySet()
-                            headName in patterns -> held[headName].orEmpty()
-                            else -> inertParamsOf(headName!!)
-                        }
-                        atom.copy(listOf(head) + atoms.drop(1).mapIndexed { i, arg ->
-                            if (i in inert) { termUses(arg, onUse); arg } else walk(arg, false)
-                        })
-                    }
-                    // a tuple headed by a number, a string, a nested expression: data
-                    else -> atom.copy(atoms.map { walk(it, resultPos) })
-                }
-            }
-            else -> atom
-        }
-    }
-
-    private fun termUses(atom: Atom, onUse: (Variable, Boolean) -> Atom) {
-        when (atom) {
-            is Variable -> onUse(atom, true)
-            is Expression -> atom.atoms.forEach { termUses(it, onUse) }
-            else -> {}
-        }
-    }
-
     private fun mkFunctions(): List<Atom> {
         // A head whose rules change at run time is not compiled: its rules stay facts and every
         // call to it is a `__reduce` — see [dynamicHeads].
         dynamicHeads.forEach { patterns.remove(it) }
         templateAtomResultBodies()
         val held = holdMetaParams()
-        val relationalCallees = computeRelationalCallees()
+        val relationalCallees = relationalCallees(patterns.mapValues { (_, list) -> list.map { it.pattern to it.value } }, runs)
         return patterns.map { (name, list) ->
             if (list.size == 1 && !hasConstantsInPattern(list[0].pattern) &&
                 !hasRepeatedVariables(list[0].pattern)
@@ -553,8 +490,8 @@ class FunctionRewriter(
                 // A non-grounded-value function called RELATIONALLY — some call site passes a
                 // free variable, e.g. `(prevents (making $y) …)` — also stays multivalued: only
                 // the multivalued Match reaches the space-unification path
-                // (JettaCallSite.reduceOrInert) that can bind it. See computeRelationalCallees.
-                if (!clausesAreMutuallyExclusive(list) ||
+                // (JettaCallSite.reduceOrInert) that can bind it. See relationalCallees.
+                if (!clausesAreMutuallyExclusive(list.map { it.pattern }) ||
                     (!returnsGroundedValue(arrowType) && name in relationalCallees)
                 ) {
                     enforceMultivaluedAnn(name)
@@ -581,135 +518,10 @@ class FunctionRewriter(
         }
     }
 
-    /**
-     * Whole-program set of function names ever called RELATIONALLY — some call site passes an
-     * argument carrying a free (unbound) variable. Such a call needs the space-unification
-     * fallback (`JettaCallSite.reduceOrInert`), which only the multivalued Match emits, so a
-     * relational callee must not become scalar dispatch.
-     *
-     * Over-approximates toward relational, the safe direction: the bound set at a call site is
-     * just the enclosing clause's pattern variables (plus `let` bindings; runs bind nothing), and
-     * any free variable anywhere inside an argument counts.
-     */
-    private fun computeRelationalCallees(): Set<String> {
-        val relational = mutableSetOf<String>()
-
-        fun walk(atom: Atom, bound: Set<String>) {
-            if (atom !is Expression) return
-            val head = atom.atoms.firstOrNull()
-            // `let`/`let*` variables are bound in the body, so `(render $e)` in
-            // `(let $e (gen $d) … (render $e) …)` is not relational. Runs before LetRewriter,
-            // so `let`/`let*` are still literal here.
-            if (head is Symbol && head.name == "let" && atom.atoms.size == 4) {
-                walk(atom.atoms[2], bound)
-                walk(atom.atoms[3], bound + atom.atoms[1].variableNames())
-                return
-            }
-            if (head is Symbol && head.name == "let*" && atom.atoms.size == 3) {
-                var b = bound
-                (atom.atoms[1] as? Expression)?.atoms?.forEach { pair ->
-                    if (pair is Expression && pair.atoms.size == 2) {
-                        walk(pair.atoms[1], b)
-                        b = b + pair.atoms[0].variableNames()
-                    }
-                }
-                walk(atom.atoms[2], b)
-                return
-            }
-            (head as? Symbol)?.let { h ->
-                val argsHaveFreeVar = atom.atoms.drop(1).any { arg ->
-                    arg.variableNames().any { it !in bound }
-                }
-                if (argsHaveFreeVar) relational.add(h.name)
-            }
-            atom.atoms.forEach { walk(it, bound) }
-        }
-
-        // Interprocedural fixpoint: once F is relational, all of F's parameters may be free, so
-        // F's body is walked with nothing bound — `(green $x)` → frog → `(croaks $x)` makes
-        // each callee relational in turn. Monotone, so it terminates.
-        do {
-            val before = relational.size
-            patterns.forEach { (name, list) ->
-                list.forEach { p ->
-                    val bound =
-                        if (name in relational) emptySet() else p.pattern.variableNames()
-                    walk(p.value, bound)
-                }
-            }
-            runs.forEach { walk(it, emptySet()) }
-        } while (relational.size > before)
-        return relational
-    }
-
     private fun enforceMultivaluedAnn(name: String) {
         val list = annotations.getOrPut(name) { listOf() }.toMutableList()
         list.add(PredefinedAtoms.MULTIVALUED)
         annotations[name] = list
-    }
-
-    /**
-     * True when the function's declared return type is a grounded VALUE (Int/Double/Bool/
-     * Long/String). Untyped or symbolic returns keep the multivalued default. The value-type
-     * set is inlined to avoid a backend dependency.
-     */
-    private fun returnsGroundedValue(arrowType: ArrowType?): Boolean =
-        when (arrowType?.types?.lastOrNull()) {
-            GroundedType.INT, GroundedType.DOUBLE, GroundedType.BOOLEAN,
-            GroundedType.LONG, GroundedType.STRING -> true
-            else -> false
-        }
-
-    /**
-     * True when the clause heads are provably pairwise disjoint — no input can match
-     * two of them, so the merged Match yields at most one result. Sound but conservative:
-     * it only reports exclusivity on a *concrete* discriminant difference (distinct head
-     * symbol / literal / constructor tag at some argument position); anything it cannot
-     * prove disjoint (a variable/wildcard position, same-constructor patterns differing
-     * only deeper) is treated as possibly-overlapping, keeping the safe multivalued
-     * default. Single-clause functions are trivially exclusive.
-     */
-    private fun clausesAreMutuallyExclusive(list: List<Pattern>): Boolean {
-        if (list.size <= 1) return true
-        for (i in list.indices) {
-            for (j in i + 1 until list.size) {
-                if (!clausesDisjoint(list[i].pattern, list[j].pattern)) return false
-            }
-        }
-        return true
-    }
-
-    private fun clausesDisjoint(a: Expression, b: Expression): Boolean {
-        val aArgs = a.atoms.drop(1)
-        val bArgs = b.atoms.drop(1)
-        if (aArgs.size != bArgs.size) return true // different arity → cannot both match
-        // Disjoint iff some argument position carries two concrete, differing
-        // discriminants. A wildcard (variable) position never establishes disjointness.
-        return aArgs.indices.any { k ->
-            val da = discriminant(aArgs[k])
-            val db = discriminant(bArgs[k])
-            da != null && db != null && da != db
-        }
-    }
-
-    /**
-     * The concrete shape a pattern position matches on, or null for a wildcard (a
-     * variable, which matches anything). Two positions with differing non-null
-     * discriminants can never both match the same value; data-class equality gives a
-     * sound, collision-free comparison.
-     */
-    private sealed interface Discriminant {
-        data class Sym(val name: String) : Discriminant
-        data class Lit(val value: Any?) : Discriminant
-        data class Ctor(val head: String, val arity: Int) : Discriminant
-    }
-
-    private fun discriminant(atom: Atom): Discriminant? = when (atom) {
-        is Variable -> null
-        is Symbol -> Discriminant.Sym(atom.name)
-        is Grounded<*> -> Discriminant.Lit(atom.value)
-        is Expression -> (atom.atoms.firstOrNull() as? Symbol)?.let { Discriminant.Ctor(it.name, atom.atoms.size) }
-        else -> null
     }
 
     private fun mkMain(): List<Atom> {
@@ -777,9 +589,6 @@ class FunctionRewriter(
     private fun Expression.isArrow(): Boolean =
         atoms.firstOrNull().let { it is Special && it.value == Predefined.ARROW }
 
-    /** hyperon's minimal-MeTTa sequencing primitive; rewritten onto `let`. */
-    private val CHAIN_KEYWORD = "chain"
-
     /**
      * minimal MeTTa's explicit evaluation bracket. `(function X)` reduces X one step at a time
      * until it becomes `(return $v)`, and yields that `$v`. Both halves are rewritten away
@@ -787,26 +596,6 @@ class FunctionRewriter(
      */
     private val FUNCTION_KEYWORD = "function"
     private val RETURN_KEYWORD = "return"
-
-    /**
-     * minimal MeTTa's unification branch, lowered onto the `unifyMatch` runtime helper by
-     * [lowerUnify] — the one primitive here that is NOT rewritten away, because a failed match
-     * has to reach an else-branch.
-     */
-    private val UNIFY_KEYWORD = "unify"
-    private val CASE_KEYWORD = "case"
-    private val MATCH_KEYWORD = "match"
-    private val LET_VALUE_VARIABLE = "__letValue"
-    private val CASE_VARIABLE = "__case"
-    private val CASE_BAG_VARIABLE = "__caseBag"
-    private val UNIFY_MATCH_KEYWORD = "unifyMatch"
-
-    /**
-     * minimal MeTTa's structural-comparison branch. Same lowering as [UNIFY_KEYWORD] minus the
-     * bindings — nothing is bound by an equality — so both branches take no parameters.
-     */
-    private val IF_EQUAL_KEYWORD = "if-equal"
-    private val IF_EQUAL_MATCH_KEYWORD = "ifEqual"
 
     /** The JIT-eval primitive, used to run an atom a program built at run time. */
     private val EVAL_KEYWORD = "eval"
@@ -1179,293 +968,6 @@ class FunctionRewriter(
         return Expression(Symbol(LetRewriter.LET_KEYWORD), caseVar, scrutinee, acc)
     }
 
-    /**
-     * Lower minimal MeTTa's `(unify $a $b $then $else)` onto the runtime `JettaProgram.unifyMatch`
-     * helper — `(unifyMatch (names…) $a $b (\ (names…) $then) (\ () $else))`.
-     *
-     * The two atoms are unified symmetrically (the pattern may be on either side), and only the
-     * taken branch is evaluated, hence two lambdas.
-     *
-     * The then-branch's parameters are exactly the variables the unification binds that are NOT
-     * already in [scope]: an in-scope name must stay a capture of the enclosing slot, and as a
-     * parameter it would be shadowed by an unbound `Variable`. Scope is threaded top-down because
-     * a `unify`'s pattern variables are binders for its then-branch but ordinary values for a
-     * `unify` nested in that branch.
-     *
-     * Divergence: the then-branch is a compiled lambda, evaluated with the bindings but not
-     * substituted into. Visible only when the branch is a runtime-built template sharing variable
-     * names with the unified pair.
-     */
-    private fun lowerUnify(expression: Expression, scope: Set<String>, alsoBound: List<String> = emptyList()): Atom {
-        val a = expression.atoms[1]
-        val b = expression.atoms[2]
-        val thenBranch = expression.atoms[3]
-        val elseBranch = expression.atoms[4]
-        // [alsoBound]: variables the unification binds although neither side NAMES them here —
-        // the free variables of a pattern-`let`'s value, which reaches `unify` as `$__letValue`.
-        val bound = (a.variableNames() + b.variableNames() + alsoBound).distinct().filter { it !in scope }
-        val inner = scope + bound
-        val params = Expression(bound.map { Variable(it) }, position = expression.position)
-        return Expression(
-            listOf(
-                Symbol(UNIFY_MATCH_KEYWORD, position = expression.position),
-                // The parameter NAMES, as Symbols: the runtime helper needs them to pass the
-                // bindings positionally, and a quoted Symbol never collapses to a slot the way a
-                // quoted Variable would. See JettaProgram.unifyMatch.
-                Expression(bound.map { Symbol(it) }, position = expression.position),
-                lowerUnifyForms(a, scope),
-                lowerUnifyForms(b, scope),
-                Expression(
-                    listOf(Special(Predefined.LAMBDA), params, lowerUnifyForms(thenBranch, inner)),
-                    position = thenBranch.position,
-                ),
-                Expression(
-                    listOf(
-                        Special(Predefined.LAMBDA),
-                        Expression(emptyList(), position = elseBranch.position),
-                        lowerUnifyForms(elseBranch, scope),
-                    ),
-                    position = elseBranch.position,
-                ),
-            ),
-            position = expression.position,
-        )
-    }
-
-    /**
-     * Lower `(if-equal $a $b $then $else)` onto the runtime `ifEqual` helper. [lowerUnify]'s
-     * sibling: the same two-branch shape, but an equality binds nothing, so both branches are
-     * parameterless and no scope analysis is needed — only the recursion into them.
-     */
-    private fun lowerIfEqual(expression: Expression, scope: Set<String>): Atom {
-        fun branch(atom: Atom): Atom = Expression(
-            listOf(
-                Special(Predefined.LAMBDA),
-                Expression(emptyList(), position = atom.position),
-                lowerUnifyForms(atom, scope),
-            ),
-            position = atom.position,
-        )
-        return Expression(
-            listOf(
-                Symbol(IF_EQUAL_MATCH_KEYWORD, position = expression.position),
-                lowerUnifyForms(expression.atoms[1], scope),
-                lowerUnifyForms(expression.atoms[2], scope),
-                branch(expression.atoms[3]),
-                branch(expression.atoms[4]),
-            ),
-            position = expression.position,
-        )
-    }
-
-    /**
-     * `(case VAL ((PAT BODY) …))` as the reference defines it: every result of VAL is matched
-     * against the patterns by UNIFICATION, the first clause that unifies wins, and a result no
-     * clause unifies with yields nothing. An `Empty` clause fires when VAL has no result at all.
-     *
-     *     (let $__case VAL (unify $__case PAT1 BODY1 (unify $__case PAT2 BODY2 (empty))))
-     *
-     * and, with an `(Empty E)` clause, VAL's results are collected first so that their absence
-     * can be seen:
-     *
-     *     (let $__bag (collapse VAL) (unify $__bag () E (let $__case (superpose $__bag) …)))
-     *
-     * Returns null for a malformed clause list.
-     */
-    private fun desugarCase(expression: Expression): Atom? {
-        val clausesExpr = expression.atoms[2] as? Expression ?: return null
-        val clauses = clausesExpr.atoms.map { it as? Expression ?: return null }
-        if (clauses.any { it.atoms.size != 2 }) return null
-        val position = expression.position
-        fun sym(name: String) = Symbol(name, position = position)
-        fun expr(vararg atoms: Atom) = Expression(atoms.toList(), position = position)
-        val caseVar = Variable(CASE_VARIABLE, position = position)
-        val isEmptyClause = { c: Expression -> (c.atoms[0] as? Symbol)?.name == "Empty" }
-        var chain: Atom = expr(sym("empty"))
-        for (clause in clauses.filterNot(isEmptyClause).asReversed()) {
-            chain = expr(sym(UNIFY_KEYWORD), caseVar, clause.atoms[0], clause.atoms[1], chain)
-        }
-        val emptyClause = clauses.firstOrNull(isEmptyClause)
-            ?: return expr(sym(LetRewriter.LET_KEYWORD), caseVar, expression.atoms[1], chain)
-        val bag = Variable(CASE_BAG_VARIABLE, position = position)
-        // The emptiness test is a `unify` against `()` rather than an `if`: its branches are
-        // lambdas, so the `superpose` over the bag is lifted INSIDE the else-branch. Under an `if`
-        // the lift hoists it above the test, and an empty bag then maps over nothing at all.
-        return expr(
-            sym(LetRewriter.LET_KEYWORD), bag, expr(sym("collapse"), expression.atoms[1]),
-            expr(
-                sym(UNIFY_KEYWORD), bag, Expression(emptyList(), position = position),
-                emptyClause.atoms[1],
-                expr(sym(LetRewriter.LET_KEYWORD), caseVar, expr(sym("superpose"), bag), chain),
-            ),
-        )
-    }
-
-    /**
-     * A `match` whose template BRANCHES — holds an `if`, a `unify` or a `case` — evaluated the way
-     * the reference evaluates it: once per match, with the pattern's variables bound to that
-     * match's values.
-     *
-     *     (match S P T)  →  (let ($v1 … $vn) (match S P ($v1 … $vn)) T)
-     *
-     * The match answers the tuple of its variables' values, and the pattern-`let` makes those
-     * variables parameters of the lambda holding T. The template paths of [rewriteMatchCall]
-     * cannot serve a branching form: a template compiled as a lambda captures the pattern
-     * variables before the match has run.
-     *
-     * Only variables not already in [scope] become parameters: one bound around the `match` is a
-     * value the pattern is matched against, and stays a capture of the enclosing slot.
-     */
-    private fun evaluateTemplateOverBindings(expression: Expression, scope: Set<String>): Atom {
-        val position = expression.position
-        val names = expression.atoms[2].variableNames().filter { it !in scope }
-        fun tuple() = Expression(names.map { Variable(it, position = position) }, position = position)
-        return Expression(
-            listOf(
-                Symbol(LetRewriter.LET_KEYWORD, position = position),
-                tuple(),
-                expression.copy(atoms = listOf(expression.atoms[0], expression.atoms[1], expression.atoms[2], tuple())),
-                expression.atoms[3],
-            ),
-            position = position,
-        )
-    }
-
-    /** Whether [atom] holds a form whose branch depends on a VALUE: `if`, `unify`, `case`. */
-    private fun containsBranchingForm(atom: Atom): Boolean {
-        if (atom !is Expression || atom.atoms.isEmpty()) return false
-        val head = atom.atoms[0]
-        if (head.isAnyQuoteHead()) return false
-        // The parser already makes `if` a `Special`; `unify`/`case` are still Symbols here.
-        val name = (head as? Symbol)?.name ?: (head as? Special)?.value
-        if ((name == Predefined.IF && atom.atoms.size == 4) ||
-            (name == UNIFY_KEYWORD && atom.atoms.size == 5) ||
-            (name == CASE_KEYWORD && atom.atoms.size == 3)
-        ) return true
-        return atom.atoms.any { containsBranchingForm(it) }
-    }
-
-    /**
-     * A `let` left-hand side that is a STRUCTURE to unify, not a variable to bind: any expression
-     * but the `(quote $v)` form, which `LetRewriter` lowers onto its quote peeler.
-     */
-    private fun isStructuralPattern(lhs: Atom): Boolean {
-        if (lhs !is Expression) return false
-        val head = lhs.atoms.firstOrNull()
-        return !(head.isAnyQuoteHead() && lhs.atoms.size == 2 && lhs.atoms[1] is Variable)
-    }
-
-    /** Variable names in [atom], in document order. */
-    /**
-     * Rewrite every `unify` form in [atom] with [scope] carrying the variable names bound around
-     * it. Binder forms (`let`, `let*`, `chain`, a lambda, and `unify`'s own then-branch) extend
-     * the scope for their body only; `quote`d data is left untouched.
-     */
-    private fun lowerUnifyForms(atom: Atom, scope: Set<String>): Atom {
-        if (atom !is Expression || atom.atoms.isEmpty()) return atom
-        val head = atom.atoms[0]
-        val name = (head as? Symbol)?.name
-        if (head.isAnyQuoteHead()) return atom
-        if (name == UNIFY_KEYWORD && atom.atoms.size == 5) return lowerUnify(atom, scope)
-        if (name == CASE_KEYWORD && atom.atoms.size == 3) {
-            desugarCase(atom)?.let { return lowerUnifyForms(it, scope) }
-        }
-        if (name == IF_EQUAL_KEYWORD && atom.atoms.size == 5) return lowerIfEqual(atom, scope)
-        if (name == LetRewriter.LET_KEYWORD && atom.atoms.size == 4 && isStructuralPattern(atom.atoms[1])) {
-            // A pattern-`let` is a `unify`, as the reference defines it:
-            // `(= (let $p $a $t) (unify $a $p $t Empty))`. So it binds the variables of both
-            // sides — `(let ($a $b 3) (1 2 $c) …)` gives `$c` = 3. A failed match yields nothing.
-            // The value is evaluated first through a variable `let`, as the reference's `let`
-            // reduces it before handing it to `unify`.
-            val position = atom.position
-            val value = Variable(LET_VALUE_VARIABLE, position = position)
-            // A variable free in the value is bound by the unification to the pattern's subterm,
-            // which may be a computation (`$z` bound to an `if`); the reference evaluates it after
-            // substitution, so it is forced where its value is used.
-            val valueFree = atom.atoms[2].variableNames().distinct().filter { it !in scope && it != LET_VALUE_VARIABLE }
-            val body = if (valueFree.isEmpty() || !isReducibleName(Predefined.FORCE)) atom.atoms[3]
-            else walkMetaUses(atom.atoms[3], true, false, emptyMap()) { v, isTerm ->
-                if (!isTerm && v.name in valueFree) Expression(Symbol(Predefined.FORCE), v) else v
-            }
-            val unify = Expression(
-                listOf(
-                    Symbol(UNIFY_KEYWORD, position = position), value, atom.atoms[1], body,
-                    Expression(listOf(Symbol("empty", position = position)), position = position),
-                ),
-                position = position,
-            )
-            return Expression(
-                listOf(
-                    Symbol(LetRewriter.LET_KEYWORD, position = position), value,
-                    lowerUnifyForms(atom.atoms[2], scope),
-                    lowerUnify(unify, scope + LET_VALUE_VARIABLE, valueFree),
-                ),
-                position = position,
-            )
-        }
-        if (name == LetRewriter.LET_KEYWORD && atom.atoms.size == 4) {
-            return atom.copy(
-                atoms = listOf(
-                    head,
-                    atom.atoms[1],
-                    lowerUnifyForms(atom.atoms[2], scope),
-                    lowerUnifyForms(atom.atoms[3], scope + atom.atoms[1].variableNames()),
-                )
-            )
-        }
-        // `(match SPACE PATTERN TEMPLATE)` binds PATTERN's variables in TEMPLATE: a `unify` (or a
-        // `case`) in the template must see them as values, not as fresh binders of its own.
-        if (name == MATCH_KEYWORD && atom.atoms.size == 4) {
-            if (containsBranchingForm(atom.atoms[3])) {
-                return lowerUnifyForms(evaluateTemplateOverBindings(atom, scope), scope)
-            }
-            return atom.copy(
-                atoms = listOf(
-                    head,
-                    lowerUnifyForms(atom.atoms[1], scope),
-                    atom.atoms[2],
-                    lowerUnifyForms(atom.atoms[3], scope + atom.atoms[2].variableNames()),
-                )
-            )
-        }
-        // `(chain X $v T)` binds `$v` in T only. Handled here as written, before the rewrite onto
-        // `let` further down, so a `unify` in either position sees the right scope.
-        if (name == CHAIN_KEYWORD && atom.atoms.size == 4) {
-            return atom.copy(
-                atoms = listOf(
-                    head,
-                    lowerUnifyForms(atom.atoms[1], scope),
-                    atom.atoms[2],
-                    lowerUnifyForms(atom.atoms[3], scope + atom.atoms[2].variableNames()),
-                )
-            )
-        }
-        if (name == LetRewriter.LETSTAR_KEYWORD && atom.atoms.size == 3) {
-            val bindings = atom.atoms[1] as? Expression ?: return atom
-            // `let*` is nested `let`s, desugared here so each pair takes the `let` branch above
-            // with the scope its predecessors built (a structural pair lowers through `unify`).
-            if (bindings.atoms.any { it !is Expression || it.atoms.size != 2 }) return atom
-            val nested = bindings.atoms.foldRight(atom.atoms[2]) { pair, body ->
-                pair as Expression
-                Expression(
-                    listOf(Symbol(LetRewriter.LET_KEYWORD, position = atom.position), pair.atoms[0], pair.atoms[1], body),
-                    position = atom.position,
-                )
-            }
-            return lowerUnifyForms(nested, scope)
-        }
-        if (head is Special && head.value == Predefined.LAMBDA && atom.atoms.size == 3) {
-            return atom.copy(
-                atoms = listOf(
-                    head,
-                    atom.atoms[1],
-                    lowerUnifyForms(atom.atoms[2], scope + atom.atoms[1].variableNames()),
-                )
-            )
-        }
-        return atom.copy(atoms = atom.atoms.map { lowerUnifyForms(it, scope) })
-    }
-
     private fun rewriteAssertionCall(expression: Expression): Expression {
         if (expression.atoms.size != 3) return expression
         return expression.copy(
@@ -1614,7 +1116,7 @@ class FunctionRewriter(
                     // a function VALUE applied: its parameter types are not known here
                     head is Variable -> a
                     head.isAnyQuoteHead() -> a
-                    headName != null && (headName in PATTERN_BINDING_HEADS || headName.startsWith("match")) -> a
+                    headName != null && (headName in MetaUseWalker.PATTERN_BINDING_HEADS || headName.startsWith("match")) -> a
                     headName != null && headName !in patterns && isReducibleName(headName) -> a
                     // this file's function: a parameter it declares `Atom`/`Expression` takes the term
                     headName != null && headName in patterns -> {
@@ -1676,7 +1178,7 @@ class FunctionRewriter(
                     // `unify` is lowered in its own top-down pass first: it is the one form whose
                     // rewrite depends on which variables are already in scope, and the clause head
                     // is what seeds that scope. See [lowerUnify].
-                    val body = lowerUnifyForms(expression.atoms[2], pattern.variableNames().toSet())
+                    val body = unifyLowering.lowerUnifyForms(expression.atoms[2], pattern.variableNames().toSet())
                     list.add(Pattern(pattern, rewriteAtom(body), ordinal, raw = expression.atoms[2]))
                 }
                 // Every `(= lhs rhs)` is also a space fact ("rules live as space atoms"), so
@@ -1721,7 +1223,7 @@ class FunctionRewriter(
     private fun rewriteTopLevelRun(run: Run) {
         runWatermarks.add(factCount)
         // A run has no enclosing clause, so every variable in a `unify` it contains is free.
-        runs.add(rewriteAtom(lowerUnifyForms(run.expression, emptySet())))
+        runs.add(rewriteAtom(unifyLowering.lowerUnifyForms(run.expression, emptySet())))
     }
 
     /**
@@ -1755,16 +1257,10 @@ class FunctionRewriter(
     companion object {
         private const val MAX_HOLD_ROUNDS = 8
 
-        /**
-         * Forms (as [rewriteAtom] leaves them) that bind variables in a pattern of their own; a held
-         * parameter inside one is not rewritten — see [holdMetaParams]. `match…` is matched by prefix.
-         */
-        private val PATTERN_BINDING_HEADS = setOf(
-            "let", "let*", "unify", "unifyMatch", "letMatch", "case", "chain", "sealed", "atom-subst",
-            Predefined.LAMBDA,
-        )
-
         const val MAIN = "__main"
+
+        /** hyperon's minimal-MeTTa sequencing primitive; rewritten onto `let`. */
+        internal const val CHAIN_KEYWORD = "chain"
 
         private const val ADD_ATOM = "add-atom"
         private val SPACE_EDITS = setOf(ADD_ATOM, "remove-atom")
