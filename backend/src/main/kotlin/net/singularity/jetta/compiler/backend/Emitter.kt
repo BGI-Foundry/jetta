@@ -203,18 +203,6 @@ class Emitter(
 
     // --- auto-tabling -------------------------------------------------------------------
 
-    // Grounded ops that read mutable state or have effects / non-determinism: a function
-    // calling any of these is NOT memoizable (its result isn't a pure function of its args).
-    private val impureGrounded = setOf(
-        "match", "matchEval", "println!", "random", "seed", "generate",
-        "superpose", "collapse", "eval", "assertEqual", "assertEqualToResult",
-        "add-atom!", "remove-atom!", "new-space", "bind!", "get-state", "new-state",
-        "change-state!", "get-type", "import!", "pragma!", "get-doc", "help!", "letMatch",
-        "ifEqual",
-        "unifyMatch",
-        "set-watermark!", "nop",
-    )
-
     // Types we can use as a hashable memo key / box as a cached value.
     private val keyable = setOf(GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.BOOLEAN)
 
@@ -232,7 +220,7 @@ class Emitter(
             is Match, is Lambda -> false
             is Expression -> {
                 val head = (atom.atoms.firstOrNull() as? Symbol)?.name
-                if (head != null && head in impureGrounded) false
+                if (head != null && head in IMPURE_EXTERNALS) false
                 else atom.atoms.all { bodyPure(it) }
             }
             else -> true

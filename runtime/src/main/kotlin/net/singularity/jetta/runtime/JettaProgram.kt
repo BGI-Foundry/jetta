@@ -62,7 +62,7 @@ open class JettaProgram {
          * The `set-watermark!` builtin — the generated per-run prologue for ordered top-level
          * semantics. [w] is a `Grounded<Int>` fact count, stored as the visibility cutoff.
          * Compiler-internal (emitted by `FunctionRewriter`); impure, so excluded from memoization
-         * in `Emitter.impureGrounded`.
+         * (see `Externals`).
          */
         @JvmStatic
         fun `set-watermark!`(w: Atom): Atom {
