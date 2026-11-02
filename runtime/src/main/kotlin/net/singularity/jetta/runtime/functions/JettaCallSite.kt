@@ -145,12 +145,21 @@ object JettaCallSite {
      * Every `(= expr $r)` rule body in the space, honouring the ordered-semantics watermark. Each
      * result is a [BoundAtom] carrying its rule's bindings (already substituted into the body).
      */
-    private fun allRuleBodies(spaceName: String, expr: Expression): List<Atom> {
-        if (isRuntimeOwnedHead(expr)) return emptyList()
+    private fun allRuleBodies(spaceName: String, expr: Expression): List<Atom> =
+        if (isRuntimeOwnedHead(expr)) emptyList() else ruleBodies(spaceName, expr)
+
+    /** The space's answer to `(= call $r)`: every rule body [call] unifies with, as [allRuleBodies]. */
+    private fun ruleBodies(spaceName: String, call: Atom): List<Atom> {
         val r = Variable(REDUCE_VAR)
-        val pattern = Expression(listOf(Special(PATTERN_EQ), expr, r))
-        return JettaProgram.match(spaceName, pattern, r)
+        return JettaProgram.match(spaceName, Expression(listOf(Special(PATTERN_EQ), call, r)), r)
     }
+
+    /** Install the bindings a [BoundAtom] rule body carries into the current frame; answer the body. */
+    private fun adoptBindings(body: Atom): Atom =
+        if (body is BoundAtom) {
+            Matcher.installBindings(body.bindings)
+            body.atom
+        } else body
 
     /**
      * Is [expr] headed by a form the runtime implements ([executeSpecialForm])? Then a space `=`
@@ -183,7 +192,7 @@ object JettaCallSite {
         if (!hasFreeVar) return null
         val atoms = ArrayList<Atom>(args.size + 1)
         atoms.add(Symbol(name))
-        args.forEach { atoms.add(resolveDeep(toAtom(it))) }
+        args.forEach { atoms.add(Matcher.resolveDeep(toAtom(it))) }
         return reduceRelationalBag(spaceName, Expression(atoms), 0)
     }
 
@@ -354,19 +363,7 @@ object JettaCallSite {
      * boxed to an atom rather than declined.
      */
     private fun invokeScalarRegistry(expr: Expression): Atom? {
-        val name = opHeadName(Matcher.resolveBinding(expr.atoms[0])) ?: return null
-        val entry = JettaLinkRegistry.lookup(name) ?: BuiltinLinks.lookup(name) ?: return null
-        if (entry.multivalued) return null
-        if (entry.paramTypes.size != expr.atoms.size - 1) return null
-        val args = arrayOfNulls<Any?>(expr.atoms.size - 1)
-        for (i in 1 until expr.atoms.size) args[i - 1] = expr.atoms[i]
-        val result = try {
-            JettaLinkRegistry.invoke(entry, args)
-        } catch (_: ClassCastException) {
-            return null
-        } catch (_: NullPointerException) {
-            return null
-        }
+        val result = invokeLinked(expr, multivalued = false, builtins = true)
         // A grounded operator answers null for "not computable over these operands".
         if (result == null || result is List<*>) return null
         return unwrapBound(toAtom(result))
@@ -376,23 +373,10 @@ object JettaCallSite {
      * Invoke [expr]'s head as a MULTIVALUED compiled function and return its bag, or null when the
      * head is not one (not registered, single-valued, or a different arity — a partial application
      * is not a call). The step reducer declines a bag; a template's argument position takes one.
-     * Absorbs the same mis-shaped-argument throws as [reduceViaRegistry].
+     * Absorbs the same mis-shaped-argument throws as [invokeLinked].
      */
     private fun invokeMultivaluedRegistry(expr: Expression): List<Atom>? {
-        val name = opHeadName(Matcher.resolveBinding(expr.atoms[0])) ?: return null
-        val entry = JettaLinkRegistry.lookup(name) ?: BuiltinLinks.lookup(name) ?: return null
-        if (!entry.multivalued) return null
-        if (entry.paramTypes.size != expr.atoms.size - 1) return null
-        val args = arrayOfNulls<Any?>(expr.atoms.size - 1)
-        for (i in 1 until expr.atoms.size) args[i - 1] = expr.atoms[i]
-        val result = try {
-            JettaLinkRegistry.invoke(entry, args)
-        } catch (_: ClassCastException) {
-            return null
-        } catch (_: NullPointerException) {
-            return null
-        }
-        val list = result as? List<*> ?: return null
+        val list = invokeLinked(expr, multivalued = true, builtins = true) as? List<*> ?: return null
         return list.map { unwrapBound(toAtom(it)) }
     }
 
@@ -406,16 +390,7 @@ object JettaCallSite {
      */
     private fun reduceOnce(spaceName: String, expr: Expression): Atom? {
         if (isRuntimeOwnedHead(expr)) return null
-        val r = Variable(REDUCE_VAR)
-        val pattern = Expression(listOf(Special(PATTERN_EQ), expr, r))
-        val results = JettaProgram.match(spaceName, pattern, r)
-        val first = results.firstOrNull()
-        if (first != null) {
-            return if (first is BoundAtom) {
-                Matcher.installBindings(first.bindings)
-                first.atom
-            } else first
-        }
+        ruleBodies(spaceName, expr).firstOrNull()?.let { return adoptBindings(it) }
         // A binary `(= a b)` may still be a redex under a reflective rule `(= (= $x $x) T)` once
         // its operands are reduced.
         reduceEqOperands(spaceName, expr)?.let { return it }
@@ -433,20 +408,29 @@ object JettaCallSite {
      * computable over its operands (a grounded op over non-numbers), or the result is a
      * non-determinism bag (which a single reduction step cannot represent — left inert here).
      */
-    private fun reduceViaRegistry(expr: Expression): Atom? {
+    private fun reduceViaRegistry(expr: Expression): Atom? =
+        invokeLinked(expr, multivalued = false, builtins = false) as? Atom
+
+    /**
+     * Invoke [expr]'s head over its arguments as they are, when it names a linked function of
+     * [expr]'s arity and of the given valuedness; [builtins] also admits the grounded builtins of
+     * [BuiltinLinks]. Answers null when the head is no such function.
+     *
+     * A term produced mid-reduction may hand the compiled body an argument shape it cannot take
+     * (an unreduced `(+ 1 2)` where a number is expected), which shows only as a throw. Inert is a
+     * valid normal form, so exactly those two are absorbed as null.
+     */
+    private fun invokeLinked(expr: Expression, multivalued: Boolean, builtins: Boolean): Any? {
         val atoms = expr.atoms
         if (atoms.isEmpty()) return null
         val name = opHeadName(Matcher.resolveBinding(atoms[0])) ?: return null
-        val entry = JettaLinkRegistry.lookup(name) ?: return null
-        if (entry.multivalued) return null
-        if (entry.paramTypes.size != atoms.size - 1) return null
-        val args = arrayOfNulls<Any?>(atoms.size - 1)
-        for (i in 1 until atoms.size) args[i - 1] = atoms[i]
-        // A term produced mid-reduction may hand the compiled body an argument shape it cannot take
-        // (an unreduced `(+ 1 2)` where a number is expected), which shows only as a throw. Inert
-        // is a valid normal form, so absorb exactly those two.
+        val entry = JettaLinkRegistry.lookup(name)
+            ?: (if (builtins) BuiltinLinks.lookup(name) else null)
+            ?: return null
+        if (entry.multivalued != multivalued || entry.paramTypes.size != atoms.size - 1) return null
+        val args = Array<Any?>(atoms.size - 1) { atoms[it + 1] }
         return try {
-            JettaLinkRegistry.invoke(entry, args) as? Atom
+            JettaLinkRegistry.invoke(entry, args)
         } catch (_: ClassCastException) {
             null
         } catch (_: NullPointerException) {
@@ -468,14 +452,7 @@ object JettaCallSite {
         val a = reduceToFixedPoint(spaceName, atoms[1])
         val b = reduceToFixedPoint(spaceName, atoms[2])
         if (a == atoms[1] && b == atoms[2]) return null // neither operand reduced — nothing new
-        val reduced = Expression(listOf(head, a, b))
-        val r = Variable(REDUCE_VAR)
-        val pattern = Expression(listOf(Special(PATTERN_EQ), reduced, r))
-        val match = JettaProgram.match(spaceName, pattern, r).firstOrNull() ?: return null
-        return if (match is BoundAtom) {
-            Matcher.installBindings(match.bindings)
-            match.atom
-        } else match
+        return ruleBodies(spaceName, Expression(listOf(head, a, b))).firstOrNull()?.let { adoptBindings(it) }
     }
 
     /**
@@ -544,12 +521,9 @@ object JettaCallSite {
     fun reduceOrInert(spaceName: String, name: String, args: Array<Any?>): List<Atom> {
         val atoms = ArrayList<Atom>(args.size + 1)
         atoms.add(Symbol(name))
-        args.forEach { atoms.add(resolveDeep(toAtom(it))) }
+        args.forEach { atoms.add(Matcher.resolveDeep(toAtom(it))) }
         val callExpr = Expression(atoms)
-        val r = Variable(REDUCE_VAR)
-        val pattern = Expression(listOf(Special(PATTERN_EQ), callExpr, r))
-        val results = JettaProgram.match(spaceName, pattern, r)
-        return results.ifEmpty { listOf(callExpr) }
+        return ruleBodies(spaceName, callExpr).ifEmpty { listOf(callExpr) }
     }
 
     /**
@@ -562,26 +536,14 @@ object JettaCallSite {
      */
     @JvmStatic
     fun reduceRuntimeRuleCall(spaceName: String, atom: Atom): List<Atom> {
-        val call = resolveDeep(unwrapBound(atom))
+        val call = Matcher.resolveDeep(unwrapBound(atom))
         if (call !is Expression || call.atoms.isEmpty()) return listOf(call)
-        val r = Variable(REDUCE_VAR)
-        val rules = JettaProgram.match(spaceName, Expression(listOf(Special(PATTERN_EQ), call, r)), r)
+        val rules = ruleBodies(spaceName, call)
         if (rules.isEmpty()) return listOf(call)
         return rules.flatMap { rule ->
             val values = reduceTemplate(spaceName, unwrapBound(rule), 0)
             if (rule is BoundAtom) values.map { BoundAtom(unwrapBound(it), rule.bindings) } else values
         }
-    }
-
-    /**
-     * Resolve every bound variable in [atom], recursing into sub-expressions.
-     * [Matcher.resolveBinding] is shallow, but an argument like `(making $y)` may carry a
-     * variable bound by an enclosing branch; left unresolved, the lookup would re-bind it freely
-     * and drop that constraint. Free variables are left as-is so the lookup can bind them.
-     */
-    private fun resolveDeep(atom: Atom): Atom = when (val resolved = Matcher.resolveBinding(atom)) {
-        is Expression -> Expression(resolved.atoms.map { resolveDeep(it) })
-        else -> resolved
     }
 
     private fun toAtom(value: Any?): Atom = when (value) {
