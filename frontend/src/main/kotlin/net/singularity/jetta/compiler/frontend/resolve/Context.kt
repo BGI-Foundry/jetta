@@ -24,22 +24,18 @@ class Context private constructor(
     private val mapImpl: JvmMethod?,
     private val flatMapImpl: JvmMethod?,
     private val space: Space,
-    // Durable symbol tables — the resolved output of AOT, shared copy-on-write by [fork].
-    val definedFunctions: MutableMap<String, SymbolDef>,
-    private val resolvedFunctions: MutableMap<String, SymbolDef>,
+    // Durable state — the resolved output of AOT, shared copy-on-write by [fork].
+    private val symbols: SymbolTable,
     private val functions: MutableMap<String, FunctionDefinition>,
-    private val systemFunctions: MutableMap<String, ResolvedSymbol>,
-    private val functionOwners: MutableMap<String, List<SymbolDef>>,
 ) {
     constructor(
         messageCollector: MessageCollector,
         mapImpl: JvmMethod? = null,
         flatMapImpl: JvmMethod? = null,
         space: Space,
-    ) : this(
-        messageCollector, mapImpl, flatMapImpl, space,
-        mutableMapOf(), mutableMapOf(), mutableMapOf(), mutableMapOf(), mutableMapOf(),
-    )
+    ) : this(messageCollector, mapImpl, flatMapImpl, space, SymbolTable(), mutableMapOf())
+
+    val definedFunctions: MutableMap<String, SymbolDef> get() = symbols.definedFunctions
 
     private val logger = Logger.getLogger(Context::class.java)
 
@@ -66,11 +62,8 @@ class Context private constructor(
         mapImpl,
         flatMapImpl,
         forkSpace,
-        OverlayMap(definedFunctions),
-        OverlayMap(resolvedFunctions),
+        symbols.fork(),
         OverlayMap(functions),
-        OverlayMap(systemFunctions),
-        OverlayMap(functionOwners),
     )
 
     fun getSpace(): Space {
@@ -89,75 +82,8 @@ class Context private constructor(
         messageCollector.clear()
     }
 
-    /**
-     * A function this context can resolve a call to: either compiled here ([func] is its
-     * definition) or linked from a compiled module's `.jctx` interface ([linked] is that entry and
-     * [func] is null — there is no body to analyse).
-     *
-     * Call sites read it through the accessors below rather than off [func].
-     */
-    data class SymbolDef(
-        val owner: String,
-        val func: FunctionDefinition?,
-        val linked: ModuleInterfaceEntry? = null,
-    ) {
-        val name: String get() = func?.name ?: linked!!.name
-
-        /** The declared MeTTa type — refined in place for a source function, final for a linked one. */
-        val arrowType: ArrowType? get() = func?.arrowType ?: linked?.declaredType
-
-        val multivalued: Boolean get() = func?.isMultivalued() ?: (linked?.multivalued == true)
-
-        /** A source rule the resolver will not link a call to, because a builtin serves that name
-         *  and arity. Never true for a linked entry: its module already dropped those. */
-        val shadowedByRuntime: Boolean get() = func?.isShadowedByRuntime() == true
-
-        /** The JVM descriptor, or null for a function that never got an arrow type. */
-        val descriptor: String?
-            get() = linked?.descriptor ?: func?.takeIf { it.arrowType != null }?.getJvmDescriptor()
-
-        /** How many arguments a call must pass, or null when the type is unknown. */
-        val arity: Int? get() = arrowType?.let { it.types.size - 1 }
-
-        /**
-         * The parameter variables for eta-expanding this function's name into `(\ params (f params))`.
-         * A linked function gets fresh binders synthesized from its arity.
-         */
-        fun parameterVariables(): List<Variable> =
-            func?.params ?: List(arity ?: 0) { Variable("p$it") }
-    }
-
-    /**
-     * The module interface for everything resolved in this context, serialized to `<program>.jctx`.
-     * Two readers: the runtime (`JettaLinkRegistry`) reads the first four columns to link
-     * `($f x)` to a compiled method, and the compiler reads whole entries when it imports an
-     * already-compiled module — see [ModuleInterfaceEntry].
-     *
-     * Context-global (owner disambiguates). Skips synthetic entries (`__eval*`, `__main*`),
-     * `main`, functions without an arrow type, and definitions shadowed by a builtin (codegen
-     * emits no method for them).
-     */
-    fun linkerTable(): List<ModuleInterfaceEntry> =
-        resolvedFunctions.entries
-            .filter { (name, def) ->
-                !name.startsWith("__") && name != "main" && def.arrowType != null &&
-                        !def.shadowedByRuntime
-            }
-            .map { (name, def) ->
-                // A linked entry passes through unchanged.
-                def.linked?.let { return@map it }
-                val jvm = def.toJvm()
-                ModuleInterfaceEntry(
-                    name = name,
-                    owner = def.owner,
-                    descriptor = jvm.descriptor,
-                    multivalued = def.multivalued,
-                    signature = jvm.signature,
-                    declaredType = def.arrowType,
-                    inertAtomParams = jvm.inertAtomParams,
-                    templateAtomParams = jvm.templateAtomParams,
-                )
-            }
+    /** The module interface for everything resolved in this context; see [SymbolTable.linkerTable]. */
+    fun linkerTable(): List<ModuleInterfaceEntry> = symbols.linkerTable()
 
     private data class AtomWithTypeInfo(val atom: Atom, val info: Scope)
 
@@ -189,86 +115,9 @@ class Context private constructor(
         }
     }
 
-    private fun SymbolDef.toJvm(): JvmMethod {
-        // A linked entry already carries the result of the body analysis below.
-        linked?.let { return it.toJvmMethod() }
-        val func = func!!
-        // A parameter declared literally `Atom` (hyperon's meta-type) is held unreduced (inert)
-        // when it never reaches the result — consumed by clause guards alone, as in
-        // `(= (eqa $x $x) T)`. If it does reach the result, it is only a template param: hyperon
-        // would re-reduce the returned term, but JeTTa returns results as they stand, so a held
-        // `(add-atom &kb (Green $x))` would never perform its write. Decided per parameter.
-        val declared = func.declaredAtomParams
-        val escaping = if (declared.isEmpty()) emptySet() else resultVariableNames(func.body)
-        val destructured = if (declared.isEmpty()) emptySet() else destructuredParamIndices(func.body)
-        val held = declared.filterTo(mutableSetOf()) {
-            func.params.getOrNull(it)?.name !in escaping && it !in destructured
-        }
-        // A parameter whose value uses are already wrapped in `(__force …)` is always held.
-        held += func.heldAtomParams
-        return JvmMethod(
-            owner = owner,
-            name = func.name,
-            descriptor = func.getJvmDescriptor(),
-            signature = func.getSignature(),
-            inertAtomParams = held,
-            templateAtomParams = declared - held,
-        )
-    }
-
-    /**
-     * The variable names that can appear in what [atom] evaluates to. A `Match` branch's `cond`
-     * is a guard, so only branch bodies are followed. A `Lambda` conservatively reports all of
-     * its variables.
-     */
-    private fun resultVariableNames(atom: Atom): Set<String> = when (atom) {
-        is Variable -> setOf(atom.name)
-        is Match -> atom.branches.flatMapTo(mutableSetOf()) { resultVariableNames(it.body) }
-        is Expression -> atom.atoms.flatMapTo(mutableSetOf()) { resultVariableNames(it) }
-        is Lambda -> allVariableNames(atom.body)
-        else -> emptySet()
-    }
-
-    /**
-     * Indices of the parameters some clause takes apart. Such a parameter escapes to the result
-     * through its pieces, not by name — `(= (ev (Plus $a $b)) (+ (ev $a) (ev $b)))` binds
-     * `$a <- $var0[1]` — so [resultVariableNames] alone would miss it.
-     */
-    private fun destructuredParamIndices(atom: Atom): Set<Int> = when (atom) {
-        is Match -> atom.branches.flatMapTo(mutableSetOf()) { branch ->
-            branch.destructuredBindings.map { it.paramIndex } + destructuredParamIndices(branch.body)
-        }
-        is Expression -> atom.atoms.flatMapTo(mutableSetOf()) { destructuredParamIndices(it) }
-        is Lambda -> destructuredParamIndices(atom.body)
-        else -> emptySet()
-    }
-
-    /** Every variable name anywhere in [atom], guards included. */
-    private fun allVariableNames(atom: Atom): Set<String> = when (atom) {
-        is Variable -> setOf(atom.name)
-        is Match -> atom.branches.flatMapTo(mutableSetOf()) {
-            allVariableNames(it.body) + (it.cond?.let(::allVariableNames) ?: emptySet())
-        }
-        is Expression -> atom.atoms.flatMapTo(mutableSetOf()) { allVariableNames(it) }
-        is Lambda -> allVariableNames(atom.body)
-        else -> emptySet()
-    }
-
-    /**
-     * Record [owner] among ALL the modules that define [func]'s name, beside the single-owner
-     * `resolvedFunctions` (whose last writer wins). Keyed by owner, so the repeated resolution
-     * rounds over one source refresh that module's entry instead of appending to it.
-     */
-    private fun recordFunctionOwner(def: SymbolDef) {
-        val current = functionOwners[def.name].orEmpty()
-        functionOwners[def.name] = current.filterNot { it.owner == def.owner } + def
-    }
-
     private fun addResolvedFunction(owner: String, func: FunctionDefinition) {
         logger.debug { "Registered function: ${func.name} :: ${func.arrowType ?: "untyped"} (owner=$owner)" }
-        val def = SymbolDef(owner, func)
-        resolvedFunctions[func.name] = def
-        recordFunctionOwner(def)
+        symbols.register(SymbolDef(owner, func))
         main?.let {
             val lastCall = when (it.body) {
                 is Expression -> (it.body as Expression).atoms.last()
@@ -292,11 +141,7 @@ class Context private constructor(
         val external =
             source.code.filter { it is FunctionDefinition && it.annotations.contains(PredefinedAtoms.EXPORT) }
                 .map { it as FunctionDefinition }
-        external.forEach {
-            val def = SymbolDef(source.getJvmClassName(), it)
-            resolvedFunctions[it.name] = def
-            recordFunctionOwner(def)
-        }
+        external.forEach { symbols.register(SymbolDef(source.getJvmClassName(), it)) }
     }
 
     /**
@@ -304,33 +149,21 @@ class Context private constructor(
      * classes the entries name, without touching the module's source.
      *
      * The entries land in the same tables as source functions, so resolution, the multi-owner
-     * union ([visibleAlternativeOwners]), the multivalued lift and the linker table treat them alike.
+     * union, the multivalued lift and the linker table treat them alike.
      */
     fun addLinkedModule(entries: List<ModuleInterfaceEntry>) {
         entries.forEach { entry ->
             val def = SymbolDef(entry.owner, func = null, linked = entry)
             logger.debug { "Linked function: ${entry.name} :: ${entry.declaredType ?: "untyped"} (owner=${entry.owner})" }
-            resolvedFunctions[entry.name] = def
-            definedFunctions[entry.name] = def
-            recordFunctionOwner(def)
+            symbols.register(def)
+            symbols.definedFunctions[entry.name] = def
         }
     }
 
-    /** Grounded operators the runtime links by symbol — `GroundedOps.OPS` / `UNARY_OPS`. */
-    private val BUILTIN_OPERATOR_NAMES = setOf(
-        "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "and", "or", "not",
-    )
-
-    /** A name the runtime serves: a registered builtin, or a grounded operator spelled as a Special. */
-    private fun isBuiltinName(name: String): Boolean =
-        systemFunctions.containsKey(name) || name in BUILTIN_OPERATOR_NAMES
-
     /** Whether [name] is a registered builtin — not a user function this context resolves. */
-    fun isSystemFunction(name: String): Boolean = systemFunctions.containsKey(name)
+    fun isSystemFunction(name: String): Boolean = symbols.systemFunction(name) != null
 
-    fun addSystemFunction(resolvedSymbol: ResolvedSymbol) {
-        systemFunctions[resolvedSymbol.jvmMethod.name] = resolvedSymbol
-    }
+    fun addSystemFunction(resolvedSymbol: ResolvedSymbol) = symbols.addSystemFunction(resolvedSymbol)
 
     private fun inferType(atom: Atom, scope: Scope, suggestedType: Atom? = null) {
         logger.trace { "Infer type for atom $atom" }
@@ -570,7 +403,7 @@ class Context private constructor(
 
     private fun refineFunctionArrowTypes(): Boolean {
         var changed = false
-        resolvedFunctions.toList().forEach { (_, def) ->
+        symbols.resolvedFunctions().forEach { def ->
             // A linked function's type is final.
             val func = def.func ?: return@forEach
             val arrowType = func.arrowType ?: return@forEach
@@ -774,78 +607,6 @@ class Context private constructor(
     }
 
     /**
-     * Report unresolved symbol-headed calls in executable position of the generated entry points
-     * (`__main`, `__main_*`). User functions are not checked, since symbolic code is legitimate.
-     */
-    private fun validateExecutableCalls(source: ParsedSource) {
-        source.code.forEach { atom ->
-            val function = atom as? FunctionDefinition ?: return@forEach
-            if (!isExecutableEntryPoint(function.name)) return@forEach
-            validateExecutableAtom(function.body)
-        }
-    }
-
-    private fun isExecutableEntryPoint(functionName: String): Boolean =
-        functionName == FunctionRewriter.MAIN || functionName.startsWith("${FunctionRewriter.MAIN}_")
-
-    private fun validateExecutableAtom(atom: Atom) {
-        when (atom) {
-            is Expression -> validateExecutableExpression(atom)
-            is Lambda -> validateExecutableAtom(atom.body)
-            is Match -> atom.branches.forEach { branch ->
-                branch.cond?.let { validateExecutableAtom(it) }
-                validateExecutableAtom(branch.body)
-            }
-            else -> { /* literals, variables, symbols in value position are fine */ }
-        }
-    }
-
-    private fun validateExecutableExpression(expression: Expression) {
-        if (expression.atoms.isEmpty()) return
-
-        when (val head = expression.atoms[0]) {
-            is Special -> validateSpecialExpression(expression, head)
-            is Variable -> expression.arguments().forEach { validateExecutableAtom(it) }
-            is Lambda -> {
-                validateExecutableAtom(head.body)
-                expression.arguments().forEach { validateExecutableAtom(it) }
-            }
-            is Symbol -> {
-                val resolved = expression.resolved
-                if (resolved != null) {
-                    validateResolvedCallArguments(expression, resolved)
-                    return
-                }
-
-                if (expression.type == GroundedType.ATOM) {
-                    return
-                }
-
-                messageCollector.add(CannotResolveSymbolMessage(head.name, head.position ?: expression.position))
-                expression.arguments().forEach { validateExecutableAtom(it) }
-            }
-            else -> {
-                expression.arguments().forEach { validateExecutableAtom(it) }
-            }
-        }
-    }
-
-    private fun validateResolvedCallArguments(expression: Expression, resolved: ResolvedSymbol) {
-        val paramTypes = resolved.arrowType()?.types?.dropLast(1).orEmpty()
-        expression.arguments().forEachIndexed { index, arg ->
-            val paramType = paramTypes.getOrNull(index)
-            if (paramType == GroundedType.ATOM) return@forEachIndexed
-            validateExecutableAtom(arg)
-        }
-    }
-
-    private fun validateSpecialExpression(expression: Expression, special: Special) {
-        // Quoted content is data, not executable code.
-        if (special.value == Predefined.QUOTE) return
-        expression.arguments().forEach { validateExecutableAtom(it) }
-    }
-
-    /**
      * Extract each run step of the generated `__main` `run-seq` body into a helper function
      * `__main_N` and call it in place. Purely operational: run order and results are unchanged.
      */
@@ -906,50 +667,16 @@ class Context private constructor(
         val normalizedMain = normalizeMainForCodegen(source)
         // Annotate before the post-resolve rewriters, which must not see shadowed definitions.
         // The warning is reported at the end, after `messageCollector.clear()`.
-        markDefinitionsShadowedByRuntime(normalizedMain)
+        markDefinitionsShadowedByRuntime(normalizedMain, symbols)
         val postprocessed = applyPostResolveRewriters(normalizedMain)
         messageCollector.clear()
         registerUntypedFunctions(postprocessed)
         resolveSource(postprocessed)
-        validateExecutableCalls(postprocessed)
+        ExecutableCallValidator(messageCollector).validate(postprocessed)
         defaultUntypedToAtom(postprocessed)
-        markDefinitionsShadowedByRuntime(postprocessed)
-        reportDefinitionsShadowedByRuntime(postprocessed)
+        markDefinitionsShadowedByRuntime(postprocessed, symbols)
+        reportDefinitionsShadowedByRuntime(postprocessed, messageCollector)
         return postprocessed
-    }
-
-    /**
-     * Mark `=` rules whose name and arity JeTTa grounds natively: [resolve] consults
-     * [systemFunctions] first, so no call site can reach them (the reference stdlib redefines
-     * `cdr-atom`, `case`, `collapse`, … this way). Codegen emits no method for them; the rule
-     * still reaches the space, so the reflective path is unaffected.
-     */
-    private fun markDefinitionsShadowedByRuntime(source: ParsedSource) {
-        source.code.filterIsInstance<FunctionDefinition>().forEach { def ->
-            if (def.isShadowedByRuntime()) return@forEach
-            val builtin = systemFunctions[def.name] ?: return@forEach
-            // Shadowing is per name and arity: a rule `(= (div $x $y $accum) …)` is reachable
-            // beside the grounded two-argument `div`.
-            if (builtinArity(builtin) != def.params.size) return@forEach
-            def.annotations.add(PredefinedAtoms.SHADOWED_BY_RUNTIME)
-        }
-    }
-
-    /**
-     * How many arguments a builtin takes. Read off the JVM descriptor (its last entry is the
-     * return type) rather than the `arrowType`, which is null for some system functions.
-     */
-    private fun builtinArity(builtin: ResolvedSymbol): Int =
-        builtin.jvmMethod.descriptor.parseDescriptor().size - 1
-
-    /**
-     * The warning for [markDefinitionsShadowedByRuntime], reported separately so it survives
-     * `messageCollector.clear()`.
-     */
-    private fun reportDefinitionsShadowedByRuntime(source: ParsedSource) {
-        source.code.filterIsInstance<FunctionDefinition>()
-            .filter { it.isShadowedByRuntime() }
-            .forEach { messageCollector.add(ShadowedByBuiltinMessage(it.name, it.position)) }
     }
 
     /**
@@ -966,65 +693,6 @@ class Context private constructor(
                 val returnType = fd.body.type ?: GroundedType.ATOM
                 fd.arrowType = ArrowType(paramTypes + returnType)
                 addResolvedFunction(owner, fd)
-            }
-        }
-    }
-
-    /**
-     * Walk the entire IR tree and default any remaining null types to Atom.
-     * In MeTTa, untyped values are dynamically typed — Atom on the JVM.
-     * This guarantees the backend never sees null types.
-     */
-    private fun defaultUntypedToAtom(source: ParsedSource) {
-        source.code.forEach { defaultUntypedToAtom(it) }
-    }
-
-    private fun defaultUntypedToAtom(atom: Atom) {
-        when (atom) {
-            is FunctionDefinition -> {
-                atom.params.forEach { it.type = it.type ?: GroundedType.ATOM }
-                defaultUntypedToAtom(atom.body)
-                // As for Lambda below: build a missing arrowType from the defaulted params and
-                // body; the backend requires one.
-                if (atom.arrowType == null) {
-                    val paramTypes = atom.params.map { it.type!! }
-                    val returnType = atom.body.type ?: GroundedType.ATOM
-                    atom.arrowType = ArrowType(paramTypes + returnType)
-                }
-            }
-
-            is Lambda -> {
-                atom.params.forEach { it.type = it.type ?: GroundedType.ATOM }
-                if (atom.arrowType == null) {
-                    val paramTypes = atom.params.map { it.type!! }
-                    val returnType = atom.body.type ?: GroundedType.ATOM
-                    atom.arrowType = ArrowType(paramTypes + returnType)
-                }
-                atom.type = atom.type ?: atom.arrowType
-                defaultUntypedToAtom(atom.body)
-            }
-
-            is Expression -> {
-                atom.atoms.forEach { defaultUntypedToAtom(it) }
-                atom.type = atom.type ?: GroundedType.ATOM
-            }
-
-            is Variable -> {
-                atom.type = atom.type ?: GroundedType.ATOM
-            }
-
-            is Match -> {
-                atom.branches.forEach { branch ->
-                    branch.cond?.let { defaultUntypedToAtom(it) }
-                    defaultUntypedToAtom(branch.body)
-                }
-            }
-
-            is Symbol -> {
-                atom.type = atom.type ?: GroundedType.ATOM
-            }
-
-            else -> { /* Grounded literals, etc. — already typed */
             }
         }
     }
@@ -1111,14 +779,14 @@ class Context private constructor(
     private fun resolveSource(source: ParsedSource) {
         val self = source.getJvmClassName()
         val schedule = importSchedule(source)
-        gatedModules = schedule.values.mapTo(mutableSetOf()) { it.second }
+        symbols.gatedModules = schedule.values.mapTo(mutableSetOf()) { it.second }
         try {
             source.code.forEach {
                 when (it) {
                     is FunctionDefinition -> {
                         // A `!`-run sees only what was imported into `&self` before it; an
                         // ordinary function keeps the unbounded view.
-                        visibleOwners = runOrdinal(it.name)
+                        symbols.visibleOwners = runOrdinal(it.name)
                             ?.let { n -> visibleOwnersAt(self, schedule, n) }
                         resolveFunctionDefinition(self, it)
                     }
@@ -1127,8 +795,8 @@ class Context private constructor(
                 }
             }
         } finally {
-            visibleOwners = null
-            gatedModules = emptySet()
+            symbols.visibleOwners = null
+            symbols.gatedModules = emptySet()
         }
     }
 
@@ -1201,7 +869,7 @@ class Context private constructor(
                 addResolvedFunction(owner, functionDefinition)
             }
         }
-        definedFunctions[functionDefinition.name] = SymbolDef(owner, functionDefinition)
+        symbols.definedFunctions[functionDefinition.name] = SymbolDef(owner, functionDefinition)
     }
 
     private fun isAssignableFrom(left: Atom, right: Atom): Boolean {
@@ -1308,7 +976,7 @@ class Context private constructor(
                     // Without a suggested type this is a plain symbol constant (T, F).
                     // A builtin's name where a function is expected — `(apply not False)` — is
                     // data here, applied later by variable-head dispatch.
-                    if (suggestedType is ArrowType && isBuiltinName(atom.name)) {
+                    if (suggestedType is ArrowType && symbols.isBuiltinName(atom.name)) {
                         atom.type = GroundedType.ATOM
                         return
                     }
@@ -1452,7 +1120,7 @@ class Context private constructor(
                     // A name not yet visible here (its module is imported further down) loses
                     // the `.resolved` and type an earlier round — run before `__main` was split
                     // into ordinals — stamped on it. An unresolved application is data: ATOM.
-                    if (isShadowedByVisibility(atom.name)) {
+                    if (symbols.isShadowedByVisibility(atom.name)) {
                         expression.resolved = null
                         expression.type = GroundedType.ATOM
                     }
@@ -1725,101 +1393,10 @@ class Context private constructor(
         this is Expression && atoms.isNotEmpty() &&
                 (atoms[0] as? Special)?.value == Predefined.SEQ
 
-    fun resolve(name: String): ResolvedSymbol? =
-        systemFunctions[name] ?: resolveUserFunction(name)
+    fun resolve(name: String): ResolvedSymbol? = symbols.resolve(name)
 
-    /**
-     * Resolve a call head knowing how many arguments the call site passes. A builtin wins a tie,
-     * but not when its arity cannot serve the call: a user `(= (div $x $y $accum) …)` beside the
-     * grounded two-argument `div`. Falls back to the by-name answer when neither arity matches.
-     */
-    fun resolve(name: String, arity: Int): ResolvedSymbol? {
-        val system = systemFunctions[name]
-        if (system != null && arityOf(system) == arity) return system
-        val user = resolveUserFunction(name)
-        if (user != null && arityOf(user) == arity) return user
-        return system ?: user
-    }
-
-    private fun arityOf(symbol: ResolvedSymbol): Int? = symbol.arrowType()?.let { it.types.size - 1 }
-
-    private fun resolveUserFunction(name: String): ResolvedSymbol? {
-        val primary = primaryOwner(name) ?: return null
-        val alternatives = visibleAlternativeOwners(name, primary)
-        if (alternatives.isEmpty()) {
-            return ResolvedSymbol(primary.toJvm(), primary.arrowType, primary.multivalued)
-        }
-        // Several visible modules define this name: the call answers the union of their results,
-        // so it is multivalued and its result type is a bag.
-        val arrowType = primary.arrowType?.let {
-            ArrowType(it.types.dropLast(1) + SeqType(it.types.last()))
-        }
-        return ResolvedSymbol(primary.toJvm(), arrowType, true, alternatives.map { it.toJvm() })
-    }
-
-    /**
-     * The owner a call to [name] links against: the single-owner entry when it is visible here,
-     * otherwise any visible owner of that name — `resolvedFunctions` keeps only the last module
-     * compiled, which need not be the one in scope.
-     */
-    private fun primaryOwner(name: String): SymbolDef? {
-        val recorded = resolvedFunctions[name] ?: return null
-        if (isOwnerVisible(recorded.owner)) return recorded
-        return functionOwners[name].orEmpty().firstOrNull { isOwnerVisible(it.owner) }
-    }
-
-    /**
-     * The other visible modules that define [name] — usually none. When two imported modules
-     * both define `dup`, the reference keeps both rules in `&self` and unions their answers, so
-     * the call site invokes every compiled method.
-     *
-     * Narrow on purpose:
-     *  - only inside a `!`-run, over owners (primary included) in that run's visible set — not
-     *    the permissive ungated owners of [isOwnerVisible], where a redefinition is not a union;
-     *  - identical JVM descriptor, since the arguments are evaluated once for all owners;
-     *  - scalar, non-void owners only: each contributes one element to the bag.
-     */
-    private fun visibleAlternativeOwners(name: String, primary: SymbolDef): List<SymbolDef> {
-        val visible = visibleOwners ?: return emptyList()
-        if (primary.owner !in visible) return emptyList()
-        if (primary.arrowType == null || primary.multivalued) return emptyList()
-        val descriptor = primary.descriptor ?: return emptyList()
-        if (descriptor.endsWith(")V")) return emptyList()
-        return functionOwners[name].orEmpty().filter {
-            it.owner != primary.owner &&
-                it.owner in visible &&
-                it.arrowType != null &&
-                !it.multivalued &&
-                it.descriptor == descriptor
-        }
-    }
-
-    /**
-     * Ordered module visibility — the compile-time twin of the runtime watermark.
-     *
-     * A cross-module name resolves only in `!`-runs after its module's `import!`. This is the set
-     * in effect for the definition being resolved; `null` means unbounded (ordinary functions,
-     * and every caller outside [resolveSource]).
-     */
-    private var visibleOwners: Set<String>? = null
-
-    /**
-     * The modules this source names in an `import!`; only these are gated. Other owners stay
-     * visible: the REPL compiles each input as its own class, and `compileMultipleSources` may
-     * be handed unrelated files that see each other.
-     */
-    private var gatedModules: Set<String> = emptySet()
-
-    private fun isOwnerVisible(owner: String): Boolean {
-        val visible = visibleOwners ?: return true
-        return owner in visible || owner !in gatedModules
-    }
-
-    /** True when [name] is defined but NO module defining it is visible at this point. */
-    private fun isShadowedByVisibility(name: String): Boolean =
-        systemFunctions[name] == null &&
-            resolvedFunctions[name] != null &&
-            primaryOwner(name) == null
+    /** Resolve a call head knowing how many arguments the call site passes; see [SymbolTable.resolve]. */
+    fun resolve(name: String, arity: Int): ResolvedSymbol? = symbols.resolve(name, arity)
 
     /**
      * Whether the enclosing scope's result must be a concrete JVM value that an inert Expression
@@ -1843,10 +1420,7 @@ class Context private constructor(
         const val RUN_PREFIX = "${FunctionRewriter.MAIN}_"
     }
 
-    private fun ResolvedSymbol.arrowType(): ArrowType = arrowType ?: jvmMethod.arrowType()
-
     private fun ResolvedSymbol.paramTypes(): List<Atom> =
         arrowType().types.dropLast(1)
 
-    private fun Expression.arguments() = atoms.drop(1)
 }

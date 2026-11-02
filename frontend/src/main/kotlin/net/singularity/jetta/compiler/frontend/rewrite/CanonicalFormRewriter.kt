@@ -3,6 +3,7 @@ package net.singularity.jetta.compiler.frontend.rewrite
 import net.singularity.jetta.compiler.frontend.ParsedSource
 import net.singularity.jetta.compiler.frontend.ir.*
 import net.singularity.jetta.compiler.frontend.resolve.Context
+import net.singularity.jetta.compiler.frontend.resolve.SymbolDef
 import net.singularity.jetta.compiler.frontend.resolve.getJvmClassName
 import net.singularity.jetta.compiler.frontend.resolve.isMultivalued
 import net.singularity.jetta.compiler.frontend.resolve.isShadowedByRuntime
@@ -650,7 +651,7 @@ class CanonicalFormRewriter(
     }
 
     /** [userDefinition], narrowed to a call that passes the number of arguments it declares. */
-    private fun calleeAt(name: String, argumentCount: Int): Context.SymbolDef? =
+    private fun calleeAt(name: String, argumentCount: Int): SymbolDef? =
         userDefinition(name)?.takeIf { it.arity == null || it.arity == argumentCount }
 
     /**
@@ -658,7 +659,7 @@ class CanonicalFormRewriter(
      * builtin instead — no rule at all, or a rule shadowed by a runtime function of the same name
      * (as `Context.resolve` prefers the builtin; e.g. the stdlib's `cdr-atom` rule).
      */
-    private fun userDefinition(name: String): Context.SymbolDef? =
+    private fun userDefinition(name: String): SymbolDef? =
         context.definedFunctions[name]?.takeUnless { it.shadowedByRuntime }
 
     private fun getArrayTypeForFunc(op: Atom, name: String): ArrowType? =

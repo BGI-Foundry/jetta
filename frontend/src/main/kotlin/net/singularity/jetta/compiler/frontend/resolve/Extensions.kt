@@ -216,3 +216,5 @@ fun String.parseDescriptor(): List<String> {
     }
     return list
 }
+
+internal fun Expression.arguments() = atoms.drop(1)
