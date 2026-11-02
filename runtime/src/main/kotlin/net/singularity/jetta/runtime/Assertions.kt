@@ -4,10 +4,9 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
-import net.singularity.jetta.compiler.frontend.ir.isQuoteForm
 import net.singularity.jetta.compiler.frontend.ir.Predefined
-import net.singularity.jetta.compiler.frontend.ir.isQuoteForm
 import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.isQuoteForm
 
 object Assertions {
     /**
