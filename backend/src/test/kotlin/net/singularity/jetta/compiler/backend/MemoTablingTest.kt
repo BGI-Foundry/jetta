@@ -1,5 +1,7 @@
 package net.singularity.jetta.compiler.backend
 
+import net.singularity.jetta.compiler.backend.utils.toClasses
+import net.singularity.jetta.runtime.JettaProgram
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -76,6 +78,34 @@ class MemoTablingTest : EmitterTestBase() {
             assertTrue(clazz.hasImpl("isOdd"), "isOdd should be tabled")
             assertEquals(1, clazz.getMethod("isEven", Int::class.java).invoke(null, 10))
             assertEquals(0, clazz.getMethod("isEven", Int::class.java).invoke(null, 11))
+        }
+    }
+
+    @Test
+    fun `a function that mutates the space is not tabled`() {
+        // A cached second `(drop 1)` would skip its `remove-atom`, leaving the re-added fact.
+        compile(
+            "MemoMutation.metta",
+            """
+            (fact 1)
+            (: drop (-> Int Int))
+            (= (drop _n) (if (== _n 0) 0 (if (== (remove-atom &self (fact _n)) ()) (drop (- _n 1)) 5)))
+            (= (restore) (add-atom &self (fact 1)))
+            (= (facts) (collapse (match &self (fact _x) _x)))
+            """.trimIndent().replace('_', '$'),
+            mapImpl, flatMapImpl, autoTable = true,
+        ) { registerExternals(it) }.let { (result, mc) ->
+            assertTrue(mc.list().isEmpty(), mc.list().toString())
+            val clazz = result.toMap().toClasses()["MemoMutation"]!!
+            JettaProgram.init("MemoMutation")
+            assertFalse(clazz.hasImpl("drop"), "drop mutates the space and must NOT be tabled")
+            val drop = clazz.getMethod("drop", Int::class.java)
+            val facts = clazz.getMethod("facts")
+            drop.invoke(null, 1)
+            clazz.getMethod("restore").invoke(null)
+            assertEquals("(1)", facts.invoke(null).toString())
+            drop.invoke(null, 1)
+            assertEquals("()", facts.invoke(null).toString())
         }
     }
 }

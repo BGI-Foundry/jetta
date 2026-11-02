@@ -55,7 +55,12 @@ private val P = RuntimeNames.JETTA_PROGRAM
 private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(RuntimeNames.RANDOM, "random", null, impure = true, descriptor = "()D"))
     add(Builtin(RuntimeNames.RANDOM, "seed", null, impure = true, descriptor = "(J)V"))
-    add(Builtin(RuntimeNames.RANDOM, "generate", fn(fn(DOUBLE, DOUBLE), DOUBLE, DOUBLE, DOUBLE, SeqType(DOUBLE)), impure = true))
+    add(
+        Builtin(
+            RuntimeNames.RANDOM, "generate", fn(fn(DOUBLE, DOUBLE), DOUBLE, DOUBLE, DOUBLE, SeqType(DOUBLE)),
+            impure = true,
+        )
+    )
     // The reference name, bang included. Answers the unit atom, not void: the reference stdlib
     // sequences prints as `(let () (println! …) NEXT)`, which needs a value.
     add(Builtin(RuntimeNames.IO, "println!", fn(ANY, ATOM), impure = true))
@@ -68,10 +73,10 @@ private val EXTERNALS: List<Builtin> = buildList {
     // `-msg` variants' fourth parameter REPLACES the generated report and is inert for the same
     // reason. All answer the unit atom, since the library calls them in the tail of a `chain`.
     for (op in listOf("_assert-results-are-equal", "_assert-results-are-alpha-equal")) {
-        add(Builtin(RuntimeNames.ASSERTIONS, op, fn(ANY, ANY, ATOM, ATOM), inert = setOf(2)))
+        add(Builtin(RuntimeNames.ASSERTIONS, op, fn(ANY, ANY, ATOM, ATOM), inert = setOf(2), impure = true))
     }
     for (op in listOf("_assert-results-are-equal-msg", "_assert-results-are-alpha-equal-msg")) {
-        add(Builtin(RuntimeNames.ASSERTIONS, op, fn(ANY, ANY, ATOM, ATOM, ATOM), inert = setOf(2, 3)))
+        add(Builtin(RuntimeNames.ASSERTIONS, op, fn(ANY, ANY, ATOM, ATOM, ATOM), inert = setOf(2, 3), impure = true))
     }
     // The space is ANY in every space-taking builtin: a baked `&name` String or an Atom arriving
     // through a variable, as in the stdlib's `(= (add-reduct $dst $atom) (add-atom $dst $atom))`.
@@ -84,7 +89,7 @@ private val EXTERNALS: List<Builtin> = buildList {
     // nested calls are over the match's own pattern variables, which a compiled template lambda
     // would capture before the match binds them.
     for (op in listOf("matchReduce", "matchReduceDeep", "matchReduceTemplate")) {
-        add(Builtin(P, op, fn(ANY, ATOM, ATOM, ATOMS)))
+        add(Builtin(P, op, fn(ANY, ATOM, ATOM, ATOMS), impure = true))
     }
     add(Builtin(RuntimeNames.CONVERT, "superpose", fn(ATOM, ATOMS), impure = true))
     // `__superpose`: the same enumeration over an argument that IS evaluated (it is not `superpose`
@@ -100,9 +105,9 @@ private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(RuntimeNames.CONVERT, "__unquote", fn(ANY, ATOM)))
     // Space mutation. The atom is stored as written (the reference declares it `Atom`): an added
     // rule must not have its body evaluated. `add-reduct` is the library's reducing variant.
-    add(Builtin(P, "add-atom", fn(ANY, ATOM, ATOM), inert = setOf(1)))
-    add(Builtin(P, "remove-atom", fn(ANY, ATOM, ATOM), inert = setOf(1)))
-    add(Builtin(P, "get-atoms", fn(ANY, ATOMS)))
+    add(Builtin(P, "add-atom", fn(ANY, ATOM, ATOM), inert = setOf(1), impure = true))
+    add(Builtin(P, "remove-atom", fn(ANY, ATOM, ATOM), inert = setOf(1), impure = true))
+    add(Builtin(P, "get-atoms", fn(ANY, ATOMS), impure = true))
     // `import!`: runtime, order-sensitive module import. The module is ATOM so the bare module
     // Symbol is not reduced.
     add(Builtin(P, "import!", fn(ANY, ATOM, ATOM), impure = true))
@@ -140,10 +145,10 @@ private val EXTERNALS: List<Builtin> = buildList {
     // `for-each-in-atom`: apply a function to each element for its effect, answer `()`. Both inert:
     // the first is a data tuple, and the second is the NAME of a function, which must not be
     // reduced at the call site.
-    add(Builtin(P, "for-each-in-atom", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1)))
+    add(Builtin(P, "for-each-in-atom", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1), impure = true))
     // `=alpha`: alpha-equivalence. Both inert: their variables are part of the comparison.
     add(Builtin(P, "=alpha", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1)))
-    add(Builtin(P, "get-type-space", fn(ANY, ATOM, ATOMS), inert = setOf(1)))
+    add(Builtin(P, "get-type-space", fn(ANY, ATOM, ATOMS), inert = setOf(1), impure = true))
     // `get-doc` reads the `@doc`/`:` facts in `&self` and answers a `@doc-formal` structure (or
     // `Empty`); `help!` prints it.
     add(Builtin(P, "get-doc", fn(ATOM, ATOM), impure = true))
@@ -178,8 +183,8 @@ private val EXTERNALS: List<Builtin> = buildList {
     // space-scoped and full-interpreter flavours; their extra arguments (the space, and for `metta`
     // the expected type) are accepted for reference compatibility.
     add(Builtin(RuntimeNames.JETTA_JIT, "eval", fn(ANY, ATOMS), impure = true))
-    add(Builtin(RuntimeNames.JETTA_JIT, "evalc", fn(ANY, ANY, ATOMS)))
-    add(Builtin(RuntimeNames.JETTA_JIT, "metta", fn(ANY, ANY, ANY, ATOMS)))
+    add(Builtin(RuntimeNames.JETTA_JIT, "evalc", fn(ANY, ANY, ATOMS), impure = true))
+    add(Builtin(RuntimeNames.JETTA_JIT, "metta", fn(ANY, ANY, ANY, ATOMS), impure = true))
     add(
         Builtin(
             P, "matchEval", fn(ATOM, ATOM, ATOM, fn(ATOM, ATOMS), ATOMS), impure = true,
@@ -195,10 +200,10 @@ private val EXTERNALS: List<Builtin> = buildList {
     // `FunctionRewriter.holdMetaParams`. Inert: the held term arrives as it is, and this evaluates
     // it. Multivalued: each use answers ALL its results, so `(+ $x $x)` over `(superpose (1 2))`
     // is 2 3 3 4 in the reference.
-    add(Builtin(P, Predefined.FORCE, fn(ATOM, ATOMS), inert = setOf(0)))
+    add(Builtin(P, Predefined.FORCE, fn(ATOM, ATOMS), inert = setOf(0), impure = true))
     // `__reduce`: a call to a head whose only rules are added to the space at run time; emitted
     // only by `FunctionRewriter`. The argument is the call as data, its arguments evaluated.
-    add(Builtin(P, Predefined.REDUCE, fn(ATOM, ATOMS)))
+    add(Builtin(P, Predefined.REDUCE, fn(ATOM, ATOMS), impure = true))
     // `sealed`: rename every variable in the second argument except those listed in the first.
     // `atom-subst`: plain substitution, native because the reference definition relies on `chain`
     // binding the variable a value names, which the `chain`→`let` lowering cannot express. Both
@@ -207,11 +212,16 @@ private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(P, "atom-subst", fn(ATOM, ATOM, ATOM, ATOM), inert = setOf(0, 1, 2)))
     // `context-space`: the space the current evaluation happens in, which the reference stdlib
     // threads into `metta` / `get-type-space` / `add-atom`. Answers a Symbol naming the space.
-    add(Builtin(P, "context-space", fn(ATOM)))
+    add(Builtin(P, "context-space", fn(ATOM), impure = true))
     // `_minimal-foldl-atom`: the grounded fold under the reference `foldl-atom`. All inert: two
     // arguments are variables naming the slots of the operation template, so `(+ $a $b)` must
     // arrive as data. Multivalued: a step with several results forks the fold.
-    add(Builtin(P, "_minimal-foldl-atom", fn(ATOM, ATOM, ATOM, ATOM, ATOM, ATOM, ATOMS), inert = setOf(0, 1, 2, 3, 4, 5)))
+    add(
+        Builtin(
+            P, "_minimal-foldl-atom", fn(ATOM, ATOM, ATOM, ATOM, ATOM, ATOM, ATOMS),
+            inert = setOf(0, 1, 2, 3, 4, 5), impure = true,
+        )
+    )
     // `get-metatype`: Symbol / Variable / Expression / Grounded. Inert, so `(get-metatype (+ 1 2))`
     // is `Expression`, not the metatype of `3`.
     add(Builtin(P, "get-metatype", fn(ATOM, ATOM), inert = setOf(0)))
