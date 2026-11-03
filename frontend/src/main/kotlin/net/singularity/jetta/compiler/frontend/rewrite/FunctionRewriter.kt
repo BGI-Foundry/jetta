@@ -38,7 +38,7 @@ class FunctionRewriter(
     private val metaUses = MetaUseWalker({ it in patterns }, isReducibleName, inertParamsOf)
     private val unifyLowering = UnifyLowering(metaUses, isReducibleName)
     private val matchTemplates =
-        MatchTemplateLowering({ it in patterns }, isReducibleName, ::isMultivaluedFunction, ::rewriteAtom)
+        MatchTemplateLowering({ it in declaredHeads }, isReducibleName, ::isMultivaluedFunction, ::rewriteAtom)
 
     /**
      * Per function, the parameter indices its `(: f (-> …))` declaration writes literally as `Atom`

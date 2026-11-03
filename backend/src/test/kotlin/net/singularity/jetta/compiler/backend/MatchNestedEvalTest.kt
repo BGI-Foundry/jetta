@@ -69,6 +69,31 @@ class MatchNestedEvalTest : EmitterTestBase() {
         }
     }
 
+    @Test
+    fun `a template calls a function declared below it`() {
+        // Whether the template is a call must not depend on which rule comes first.
+        compile(
+            "NestedEvalOrder.metta",
+            $$"""
+                (Fact Alice)
+                (Fact Bob)
+                (Link Alice Bob)
+
+                (= (resolve $x) (match &self (Link $x $y) (lookup $y)))
+                (= (lookup $x) (match &self (Fact $x) T))
+            """.trimIndent(),
+            mapImpl, flatMapImpl
+        ) { context ->
+            registerExternals(context)
+        }.let { (result, messageCollector) ->
+            assertTrue(messageCollector.list().isEmpty())
+            val classes = result.toMap().toClasses()
+            JettaProgram.init("NestedEvalOrder")
+            val resolveMethod = classes["NestedEvalOrder"]!!.getMethod("resolve", Atom::class.java)
+            assertEquals("[T]", resolveMethod.invoke(null, Symbol("Alice")).toString())
+        }
+    }
+
     /**
      * Recursive case: the template calls the same function that triggered the match.
      * This is the minimal backward chaining pattern.
