@@ -13,7 +13,7 @@ import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
-import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.hasVariable
 import net.singularity.jetta.compiler.frontend.resolve.Context
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
@@ -112,14 +112,7 @@ object JettaJit {
         if (head !is Symbol && head !is Special) return false
         val headName = (head as? Symbol)?.name ?: (head as? Special)?.value
         if (headName in BINDING_HEADS) return true
-        return !hasVariable(atom)
-    }
-
-    /** Whether [atom] mentions a variable anywhere — see [isRunnableProgram]. */
-    private fun hasVariable(atom: Atom): Boolean = when (atom) {
-        is Variable -> true
-        is Expression -> atom.atoms.any { hasVariable(it) }
-        else -> false
+        return !atom.hasVariable()
     }
 
     /**

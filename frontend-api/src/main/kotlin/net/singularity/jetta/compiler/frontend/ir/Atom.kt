@@ -20,3 +20,13 @@ fun Atom.collectVariableNamesInto(out: MutableSet<String>) {
 
 /** The names of the variables in this atom, in order of first occurrence (see [collectVariableNamesInto]). */
 fun Atom.variableNames(): Set<String> = LinkedHashSet<String>().also { collectVariableNamesInto(it) }
+
+/**
+ * Whether [predicate] holds for this atom or for an atom inside it. Walks expressions only, like
+ * [collectVariableNamesInto]: a lambda's body or a match's branches are not entered.
+ */
+fun Atom.anyInExpressions(predicate: (Atom) -> Boolean): Boolean =
+    predicate(this) || this is Expression && atoms.any { it.anyInExpressions(predicate) }
+
+/** Whether this atom mentions a variable (see [anyInExpressions]). */
+fun Atom.hasVariable(): Boolean = anyInExpressions { it is Variable }

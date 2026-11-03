@@ -9,11 +9,6 @@ import org.objectweb.asm.commons.LocalVariablesSorter
 
 /** Grounded operators: conditions and comparisons (`emitBooleanExpr`), `if`, and arithmetic. */
 internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
-    private fun containsVariable(atom: Atom): Boolean = when (atom) {
-        is Variable -> true
-        is Expression -> atom.atoms.any { containsVariable(it) }
-        else -> false
-    }
 
     /**
      * The primitive type a comparison operates on, or null for a structural comparison. If either
@@ -217,7 +212,7 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
                             // `(== $var0 (And $a $b))` matches `(And X Y)`. A `(quote X)` right
                             // side is data, not a pattern, so both sides of
                             // `(== (quote $a) (quote $b))` mean the same thing.
-                            if (right is Expression && containsVariable(right) && !values.isQuoteForm(right)) {
+                            if (right is Expression && right.hasVariable() && !values.isQuoteForm(right)) {
                                 emitAtom(mv, left, null, false)
                                 // a PATTERN, not an application: it is not type-checked
                                 values.emitQuote(mv, right, typeCheck = false)

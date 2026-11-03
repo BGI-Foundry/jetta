@@ -325,10 +325,7 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
      * destructured local, so it cannot be computed (`(> $v 1)` in `filter-atom`, as opposed to
      * `(add-atom &kb (Green $x))` with `$x` bound). Same rule as `JettaJit.eval`.
      */
-    private fun isTemplate(atom: Atom): Boolean = when (atom) {
-        is Variable ->
-            destructuredLocals[atom.name] == null && function.params.none { it.name == atom.name }
-        is Expression -> atom.atoms.any { isTemplate(it) }
-        else -> false
+    private fun isTemplate(atom: Atom): Boolean = atom.anyInExpressions {
+        it is Variable && destructuredLocals[it.name] == null && function.params.none { p -> p.name == it.name }
     }
 }

@@ -407,7 +407,7 @@ class FunctionRewriter(
     private fun templateAtomResultBodies() {
         for (name in literalAtomResults) {
             val clauses = patterns[name] ?: continue
-            if (clauses.any { c -> c.raw == null || mentionsAny(c.raw, MINIMAL_METTA_STEPS) }) continue
+            if (clauses.any { c -> c.raw == null || c.raw.anyInExpressions { it is Symbol && it.name in MINIMAL_METTA_STEPS } }) continue
             if (annotations[name].orEmpty().contains(PredefinedAtoms.MULTIVALUED)) continue
             if (!clausesAreMutuallyExclusive(clauses.map { it.pattern })) continue
             if ((typeInfo[name] as? ArrowType)?.types?.dropLast(1)?.any { it is ArrowType } == true) continue
@@ -415,12 +415,6 @@ class FunctionRewriter(
                 if (c.raw is Expression) c.copy(value = quoteAtom(c.raw)) else c
             }
         }
-    }
-
-    private fun mentionsAny(atom: Atom, names: Set<String>): Boolean = when (atom) {
-        is Symbol -> atom.name in names
-        is Expression -> atom.atoms.any { mentionsAny(it, names) }
-        else -> false
     }
 
     /** One round of [holdMetaParams] for [name], given what is [held] so far. */

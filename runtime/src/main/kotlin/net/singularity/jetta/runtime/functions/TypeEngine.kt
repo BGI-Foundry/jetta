@@ -8,6 +8,7 @@ import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.hasVariable
 import net.singularity.jetta.runtime.StateCell
 import java.util.concurrent.atomic.AtomicLong
 
@@ -143,12 +144,6 @@ object TypeEngine {
         return go(t)
     }
 
-    private fun carriesVariable(a: Atom): Boolean = when (a) {
-        is Variable -> true
-        is Expression -> a.atoms.any { carriesVariable(it) }
-        else -> false
-    }
-
     /**
      * A declared type, with "does it need freshening?" decided once when the index is built. A
      * ground type is handed back shared, without [instantiate]: `unify` only reads a type term and
@@ -261,7 +256,7 @@ object TypeEngine {
             if (nameOf(a.atoms[0]) != Predefined.TYPE) continue
             val subject = a.atoms[1]
             val declared = a.atoms[2]
-            val decl = Decl(declared, !carriesVariable(declared))
+            val decl = Decl(declared, !declared.hasVariable())
             (if (subject is Expression) compound else leaf).putIfAbsent(subject, decl)
             (if (subject is Expression) compoundAll else leafAll)
                 .getOrPut(subject) { mutableListOf() }.add(decl)
