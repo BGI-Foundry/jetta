@@ -57,6 +57,29 @@ class ReferenceSemanticsTest : EmitterTestBase() {
         """.trimIndent()
     )
 
+    /**
+     * h14-h18: where a `let`-bound term is reduced follows the callee — a builtin's value argument,
+     * a function value's argument and a not-held `Atom` parameter take the value; `cons-atom` and a
+     * parameter answered through `quote` take the term.
+     */
+    @Test
+    fun `a let-bound term is reduced where the callee takes a value`() = run(
+        "LetTermOrValue",
+        $$"""
+            (= (foo $y) $y)
+            (: h (-> Atom Number))
+            (= (h $a) (* $a 1))
+            (: k (-> Atom Atom))
+            (= (k $a) (quote $a))
+            !(assertEqualToResult (let $x (cons-atom + (1 3)) (sqrt-math $x)) (2.0))
+            !(assertEqualToResult (let $x (cons-atom + (1 2)) (let $g foo ($g $x))) (3))
+            !(assertEqualToResult (let $x (cons-atom + (1 2)) (h $x)) (3))
+            !(assertEqualToResult (let $x (cons-atom + (1 2)) (collapse $x)) ((3)))
+            !(assertEqualToResult (let $x (cons-atom + (1 2)) (cons-atom $x ())) (((+ 1 2))))
+            !(assertEqualToResult (let $x (cons-atom + (1 2)) (k $x)) ((quote (+ 1 2))))
+        """.trimIndent()
+    )
+
     /** h05: a held non-deterministic term answers ALL its results, each use independently. */
     @Test
     fun `a held non-deterministic term answers all its results`() = run(

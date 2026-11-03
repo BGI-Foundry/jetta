@@ -15,7 +15,8 @@ import net.singularity.jetta.compiler.frontend.resolve.toJvmType
  *
  * [type] is its MeTTa signature; the JVM descriptor follows from it unless given, and the builtin
  * is multivalued when the result is a [SeqType]. [inert] lists the parameters whose argument
- * reaches the method unreduced (see [JvmMethod.inertAtomParams]). [impure] marks a builtin with an
+ * reaches the method unreduced (see [JvmMethod.inertAtomParams]); [terms], the further ones where the
+ * reference takes the term although the argument is still reduced here (see [JvmMethod.termParams]). [impure] marks a builtin with an
  * effect, or one reading state that can change, so that a function calling it is not memoized.
  */
 private class Builtin(
@@ -23,13 +24,14 @@ private class Builtin(
     val name: String,
     val type: ArrowType?,
     val inert: Set<Int> = emptySet(),
+    val terms: Set<Int> = emptySet(),
     val impure: Boolean = false,
     descriptor: String? = null,
 ) {
     val descriptor: String = descriptor ?: descriptorOf(checkNotNull(type))
 
     fun toResolvedSymbol() = ResolvedSymbol(
-        JvmMethod(owner = owner, name = name, descriptor = descriptor, inertAtomParams = inert),
+        JvmMethod(owner = owner, name = name, descriptor = descriptor, inertAtomParams = inert, termParams = terms),
         type,
         type?.types?.last() is SeqType,
     )
@@ -65,7 +67,7 @@ private val EXTERNALS: List<Builtin> = buildList {
     // sequences prints as `(let () (println! …) NEXT)`, which needs a value.
     add(Builtin(RuntimeNames.IO, "println!", fn(ANY, ATOM), impure = true))
     add(Builtin(RuntimeNames.ASSERTIONS, "assertEqual", fn(ANY, ANY, GroundedType.UNIT), impure = true))
-    add(Builtin(RuntimeNames.ASSERTIONS, "assertEqualToResult", fn(ANY, ANY, GroundedType.UNIT), impure = true))
+    add(Builtin(RuntimeNames.ASSERTIONS, "assertEqualToResult", fn(ANY, ANY, GroundedType.UNIT), terms = setOf(1), impure = true))
     // The `_assert-results-are-*` family: the grounded comparison every `assertEqual*` in hyperon's
     // `stdlib.metta` is built on (as in the reference's `stdlib/debug.rs`). Both result bags are ANY:
     // they arrive as result `List`s, not Atoms. The assert term is inert: it is the caller's own
@@ -91,7 +93,7 @@ private val EXTERNALS: List<Builtin> = buildList {
     for (op in listOf("matchReduce", "matchReduceDeep", "matchReduceTemplate")) {
         add(Builtin(P, op, fn(ANY, ATOM, ATOM, ATOMS), impure = true))
     }
-    add(Builtin(RuntimeNames.CONVERT, "superpose", fn(ATOM, ATOMS), impure = true))
+    add(Builtin(RuntimeNames.CONVERT, "superpose", fn(ATOM, ATOMS), terms = setOf(0), impure = true))
     // `__superpose`: the same enumeration over an argument that IS evaluated (it is not `superpose`
     // for the resolver's data rule); emitted only by `FunctionRewriter.unionSuperpose`.
     add(Builtin(RuntimeNames.CONVERT, Predefined.SUPERPOSE_VALUE, fn(ATOM, ATOMS)))
@@ -110,14 +112,14 @@ private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(P, "get-atoms", fn(ANY, ATOMS), impure = true))
     // `import!`: runtime, order-sensitive module import. The module is ATOM so the bare module
     // Symbol is not reduced.
-    add(Builtin(P, "import!", fn(ANY, ATOM, ATOM), impure = true))
+    add(Builtin(P, "import!", fn(ANY, ATOM, ATOM), terms = setOf(1), impure = true))
     // `is-var`: the argument is ATOM so a variable arrives as a Variable, not as its binding.
     add(Builtin(P, "is-var", fn(ATOM, ATOM)))
     // `decons-atom` / `cons-atom`: the split/prepend pair the reference stdlib builds its list
     // operations on. `decons-atom` yields the two-element `(head (tail…))` shape, which makes the
     // two exact inverses.
-    add(Builtin(P, "decons-atom", fn(ATOM, ATOM)))
-    add(Builtin(P, "cons-atom", fn(ATOM, ATOM, ATOM)))
+    add(Builtin(P, "decons-atom", fn(ATOM, ATOM), terms = setOf(0)))
+    add(Builtin(P, "cons-atom", fn(ATOM, ATOM, ATOM), terms = setOf(0, 1)))
     // The reference stdlib's `*-math` family plus `min-atom`/`max-atom`. Parameters are ATOM rather
     // than DOUBLE: answers are not type-uniform (`(abs-math -5)` is `5`, `(sqrt-math 9)` is `3.0`),
     // and a non-numeric operand must reach the method to answer `(Error … (BadArgType 1 Number String))`.
@@ -133,12 +135,12 @@ private val EXTERNALS: List<Builtin> = buildList {
     }
     // Multiset operations over expressions. ATOM parameters: an operand like `(a b c d d)` is data
     // and must arrive unevaluated.
-    add(Builtin(RuntimeNames.ATOM_SET_OPS, "unique-atom", fn(ATOM, ATOM)))
+    add(Builtin(RuntimeNames.ATOM_SET_OPS, "unique-atom", fn(ATOM, ATOM), terms = setOf(0)))
     for (op in listOf("union-atom", "intersection-atom", "subtraction-atom")) {
-        add(Builtin(RuntimeNames.ATOM_SET_OPS, op, fn(ATOM, ATOM, ATOM)))
+        add(Builtin(RuntimeNames.ATOM_SET_OPS, op, fn(ATOM, ATOM, ATOM), terms = setOf(0, 1)))
     }
-    add(Builtin(P, "car-atom", fn(ATOM, ATOM)))
-    add(Builtin(P, "cdr-atom", fn(ATOM, ATOM)))
+    add(Builtin(P, "car-atom", fn(ATOM, ATOM), terms = setOf(0)))
+    add(Builtin(P, "cdr-atom", fn(ATOM, ATOM), terms = setOf(0)))
     // `get-type`: the type(s) of its argument, or empty when ill-typed. Reads the `:` facts.
     // Fully inert: `(drop (Cons 1 Nil))` is type-checked as written, not evaluated.
     add(Builtin(P, "get-type", fn(ATOM, ATOMS), inert = setOf(0), impure = true))
@@ -151,8 +153,8 @@ private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(P, "get-type-space", fn(ANY, ATOM, ATOMS), inert = setOf(1), impure = true))
     // `get-doc` reads the `@doc`/`:` facts in `&self` and answers a `@doc-formal` structure (or
     // `Empty`); `help!` prints it.
-    add(Builtin(P, "get-doc", fn(ATOM, ATOM), impure = true))
-    add(Builtin(P, "help!", fn(ATOM, ATOM), impure = true))
+    add(Builtin(P, "get-doc", fn(ATOM, ATOM), terms = setOf(0), impure = true))
+    add(Builtin(P, "help!", fn(ATOM, ATOM), terms = setOf(0), impure = true))
     // `set-watermark!`: the per-run prologue emitted by FunctionRewriter.mkMain. Sets
     // JettaProgram.currentWatermark, so a run's type and doc queries see only facts declared above it.
     add(Builtin(P, "set-watermark!", fn(ATOM, ATOM), impure = true))

@@ -22,4 +22,10 @@ data class JvmMethod(
      * also uses as a term is held outright — see `FunctionDefinition.heldAtomParams`.
      */
     val templateAtomParams: Set<Int> = emptySet(),
+    /**
+     * Indices of the parameters where a builtin takes the TERM in the reference — declared `Atom`
+     * or `Expression` there, and not evaluated by the builtin itself — beside [inertAtomParams].
+     * Codegen still reduces such an argument; this only tells where a term a `let` binds stays one.
+     */
+    val termParams: Set<Int> = emptySet(),
 )

@@ -1000,6 +1000,10 @@ class Context private constructor(
     fun inertParamsOf(name: String?): Set<Int> =
         name?.let { resolve(it)?.jvmMethod?.inertAtomParams }.orEmpty()
 
+    /** Argument positions of [name] that take the term in the reference; see [JvmMethod.termParams]. */
+    fun termParamsOf(name: String?): Set<Int> =
+        name?.let { resolve(it)?.jvmMethod }?.let { it.inertAtomParams + it.termParams }.orEmpty()
+
     private object Visibility {
         const val SELF = "&self"
         const val IMPORT = "import!"

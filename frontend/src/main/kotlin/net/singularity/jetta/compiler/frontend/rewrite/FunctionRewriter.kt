@@ -29,13 +29,19 @@ class FunctionRewriter(
     private val isReducibleName: (String) -> Boolean = { false },
     /**
      * The parameter indices at which a builtin or an already-linked function takes its argument
-     * INERT (`JvmMethod.inertAtomParams`). A held meta parameter passed there is a TERM, not a
-     * value, so [holdMetaParams] does not force it. Defaults to none.
+     * INERT (`JvmMethod.inertAtomParams`): what such an argument holds is data, not a call — see
+     * [dynamicHeads]. Defaults to none.
      */
     private val inertParamsOf: (String) -> Set<Int> = { emptySet() },
+    /**
+     * The parameter indices at which a builtin or a linked function takes the TERM in the
+     * reference (`JvmMethod.termParams`, beside the inert ones). A held meta parameter or a term a
+     * `let` binds is not forced there — see [heldMetaParams] and [forceLetTemplate].
+     */
+    private val termParamsOf: (String) -> Set<Int> = inertParamsOf,
 ) : Rewriter {
     private val typeInfo = mutableMapOf<String, Atom>()
-    private val metaUses = MetaUseWalker({ it in patterns }, isReducibleName, inertParamsOf)
+    private val metaUses = MetaUseWalker({ it in patterns }, isReducibleName, termParamsOf)
     private val unifyLowering = UnifyLowering(metaUses, isReducibleName)
     private val matchTemplates =
         MatchTemplateLowering({ it in declaredHeads }, isReducibleName, ::isMultivaluedFunction, ::rewriteAtom)
@@ -48,10 +54,10 @@ class FunctionRewriter(
      */
     private val literalAtomParams = mutableMapOf<String, Set<Int>>()
 
-    /** As [literalAtomParams], for the meta-type `Expression`. Read only by [holdMetaParams]. */
+    /** As [literalAtomParams], for the meta-type `Expression`. Read only by [heldMetaParams]. */
     private val literalExpressionParams = mutableMapOf<String, Set<Int>>()
 
-    /** Functions whose declaration writes the RESULT type literally as `Atom` — see [holdMetaParams]. */
+    /** Functions whose declaration writes the RESULT type literally as `Atom` — see [heldMetaParams]. */
     private val literalAtomResults = mutableSetOf<String>()
     private val annotations = mutableMapOf<String, List<Atom>>()
     private val patterns = mutableMapOf<String, MutableList<Pattern>>()
@@ -96,8 +102,9 @@ class FunctionRewriter(
                 else -> TODO()
             }
         }
+        val functions = mkFunctions()
         val mainPart = if (runs.isNotEmpty()) mkMain() else listOf()
-        return ParsedSource(source.filename, mkFunctions() + mainPart)
+        return ParsedSource(source.filename, functions + mainPart)
     }
 
     /** Argument positions of [expression] whose content is data, not a call — see [dynamicHeads]. */
@@ -145,7 +152,7 @@ class FunctionRewriter(
      * reaches a pattern-binding form (`match`, `unify`, …) is left alone: a `(__force …)` inside a
      * pattern would be a different pattern.
      */
-    private fun holdMetaParams(): Map<String, Set<Int>> {
+    private fun heldMetaParams(): Map<String, Set<Int>> {
         // Without the runtime's `__force` registered (a bare resolver in a test) nothing can
         // evaluate a held term, so nothing is held.
         if (!isReducibleName(Predefined.FORCE)) return emptyMap()
@@ -158,6 +165,11 @@ class FunctionRewriter(
             if (next == held) return@repeat
             held = next
         }
+        return held
+    }
+
+    /** Rewrites each VALUE use of a [held] parameter to `(__force $x)` — see [heldMetaParams]. */
+    private fun forceHeldParams(held: Map<String, Set<Int>>) {
         for ((name, chosen) in held) {
             val atomResult = name in literalAtomResults
             patterns[name] = patterns.getValue(name).mapTo(mutableListOf()) { clause ->
@@ -169,7 +181,6 @@ class FunctionRewriter(
                 clause.copy(value = unionSuperposeDeep(value))
             }
         }
-        return held
     }
 
     /**
@@ -196,7 +207,7 @@ class FunctionRewriter(
         }
     }
 
-    /** One round of [holdMetaParams] for [name], given what is [held] so far. */
+    /** One round of [heldMetaParams] for [name], given what is [held] so far. */
     private fun heldParamsOf(name: String, held: Map<String, Set<Int>>): Set<Int> {
         val clauses = patterns.getValue(name)
         val expressionParams = literalExpressionParams[name].orEmpty()
@@ -236,7 +247,9 @@ class FunctionRewriter(
         // call to it is a `__reduce` — see [dynamicHeads].
         dynamicHeads.forEach { patterns.remove(it) }
         templateAtomResultBodies()
-        val held = holdMetaParams()
+        val held = heldMetaParams()
+        forceLetTemplates(held)
+        forceHeldParams(held)
         val relationalCallees = relationalCallees(patterns.mapValues { (_, list) -> list.map { it.pattern to it.value } }, runs)
         return patterns.map { (name, list) ->
             if (isDirectCall(list)) {
@@ -460,10 +473,8 @@ class FunctionRewriter(
                 expression.atoms[3],
                 position = expression.position,
             )
-            chainLets += let
-            return rewriteAtom(let)
+            return rewriteAtom(let).also { if (it is Expression) chainLets += it }
         }
-        forceLetTemplate(expression)?.let { return rewriteAtom(it) }
         // `function`/`return` are minimal MeTTa's evaluation bracket, which marks when to stop
         // stepping. JeTTa does not step — it evaluates to a value — so both become the identity.
         // Same divergence as `chain`. A user function of either name is shadowed; hyperon
@@ -531,8 +542,25 @@ class FunctionRewriter(
         return name in declaredHeads || isReducibleName(name)
     }
 
-    /** The `let`s made from a `chain`, or already forced, by identity — see [forceLetTemplate]. */
+    /** The `let`s made from a `chain`, by identity — see [forceLetTemplate]. */
     private val chainLets = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())
+
+    /** Applies [forceLetTemplate] to every `let` in the rule bodies and the runs, innermost first. */
+    private fun forceLetTemplates(held: Map<String, Set<Int>>) {
+        if (!isReducibleName(Predefined.FORCE)) return
+        for (entry in patterns) entry.setValue(entry.value.mapTo(mutableListOf()) { it.copy(value = forceLets(it.value, held)) })
+        runs.replaceAll { forceLets(it, held) }
+    }
+
+    private fun forceLets(atom: Atom, held: Map<String, Set<Int>>): Atom = when (atom) {
+        is Lambda -> forceLets(atom.body, held).let { if (it === atom.body) atom else atom.copy(body = it) }
+        is Expression -> if (atom.atoms.isEmpty() || atom.atoms[0].isAnyQuoteHead()) atom else {
+            val atoms = atom.atoms.map { forceLets(it, held) }
+            val inner = if (atoms.indices.all { atoms[it] === atom.atoms[it] }) atom else atom.copy(atoms = atoms)
+            if (atom in chainLets) inner else forceLetTemplate(inner, held) ?: inner
+        }
+        else -> atom
+    }
 
     /**
      * A `let` template is REDUCED after substitution: `(let $x (cons-atom + (1 2)) $x)` answers 3
@@ -540,47 +568,23 @@ class FunctionRewriter(
      * VALUE as it was bound, which is right whenever that value is already a normal form — what any
      * call answers — so only a value that can be an UNREDUCED term is forced where the template
      * uses it: a term built by a grounded operation ([TERM_BUILDERS]) or the result of a function
-     * that declares its result `Atom`. Not a `let` made from a `chain`: minimal MeTTa's
-     * `(function (chain (cons-atom + (1 2)) $x (return $x)))` answers the term `(+ 1 2)`.
+     * that declares its result `Atom`. Where the template needs the value is what [MetaUseWalker]
+     * tells for a held parameter, with a builtin's reference term positions ([termParamsOf]). Not a
+     * `let` made from a `chain`: minimal MeTTa's `(function (chain (cons-atom + (1 2)) $x (return $x)))`
+     * answers the term `(+ 1 2)`.
      */
-    private fun forceLetTemplate(expression: Expression): Expression? {
+    private fun forceLetTemplate(expression: Expression, held: Map<String, Set<Int>>): Expression? {
         if (expression.headName() != LetRewriter.LET_KEYWORD || expression.atoms.size != 4) return null
-        if (expression in chainLets) return null
         val v = expression.atoms[1] as? Variable ?: return null
         val source = expression.atoms[2].headName() ?: return null
         if (source !in TERM_BUILDERS && source !in literalAtomResults) return null
-        if (!isReducibleName(Predefined.FORCE)) return null
         var forced = false
-        // Where the template needs the VALUE: the template itself, a tuple's element, an argument
-        // of an operator or of this file's function — unless that parameter is declared `Atom` or
-        // `Expression`, which takes the term. A builtin's argument is a term position too (it takes
-        // atoms — `(superpose $u)` enumerates the tuple, it does not want it reduced), and quotes
-        // and pattern-binding forms are not entered.
-        fun walk(a: Atom): Atom = when (a) {
-            is Variable -> if (a.name == v.name) { forced = true; Expression(Symbol(Predefined.FORCE), a) } else a
-            is Expression -> {
-                val head = a.atoms.firstOrNull()
-                val headName = (head as? Symbol)?.name
-                when {
-                    head == null -> a
-                    // a function VALUE applied: its parameter types are not known here
-                    head is Variable -> a
-                    head.isAnyQuoteHead() -> a
-                    headName != null && (headName in MetaUseWalker.PATTERN_BINDING_HEADS || headName.startsWith("match")) -> a
-                    headName != null && headName !in patterns && isReducibleName(headName) -> a
-                    // this file's function: a parameter it declares `Atom`/`Expression` takes the term
-                    headName != null && headName in patterns -> {
-                        val terms = literalAtomParams[headName].orEmpty() + literalExpressionParams[headName].orEmpty()
-                        a.copy(atoms = listOf(head) + a.atoms.drop(1).mapIndexed { i, arg -> if (i in terms) arg else walk(arg) })
-                    }
-                    else -> a.copy(atoms = listOf(if (head is Expression) walk(head) else head) + a.atoms.drop(1).map { walk(it) })
-                }
-            }
-            else -> a
+        val body = metaUses.walkMetaUses(expression.atoms[3], true, false, held) { u, isTerm ->
+            if (!isTerm && u.name == v.name) { forced = true; Expression(Symbol(Predefined.FORCE), u) } else u
         }
-        val body = walk(expression.atoms[3])
         if (!forced) return null
-        return expression.copy(atoms = listOf(expression.atoms[0], v, expression.atoms[2], body)).also { chainLets += it }
+        // A forced value is a bag, so a `superpose` tuple holding one becomes a union.
+        return expression.copy(atoms = listOf(expression.atoms[0], v, expression.atoms[2], unionSuperposeDeep(body)))
     }
 
     private fun rewriteExpressionArguments(expression: Expression): Expression {

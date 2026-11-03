@@ -5,15 +5,15 @@ import net.singularity.jetta.compiler.frontend.ir.*
 /**
  * Tells, for each occurrence of a variable in a rule body, whether the body uses it as a TERM or
  * needs its VALUE. A meta-typed (`Atom`/`Expression`) parameter is held unreduced exactly where
- * its uses allow it — see `FunctionRewriter.holdMetaParams`.
+ * its uses allow it — see `FunctionRewriter.heldMetaParams`.
  *
  * [isUserFunction] names the functions of the file being rewritten, whose held parameters are
- * term positions; [inertParamsOf] gives the same for a builtin or a linked function.
+ * term positions; [termParamsOf] gives the same for a builtin or a linked function.
  */
 internal class MetaUseWalker(
     private val isUserFunction: (String) -> Boolean,
     private val isReducibleName: (String) -> Boolean,
-    private val inertParamsOf: (String) -> Set<Int>,
+    private val termParamsOf: (String) -> Set<Int>,
 ) {
     /**
      * Visit every variable occurrence of [atom], telling [onUse] whether it sits in a TERM position
@@ -58,7 +58,7 @@ internal class MetaUseWalker(
                         val inert = when {
                             head !is Symbol -> emptySet()
                             isUserFunction(headName!!) -> held[headName].orEmpty()
-                            else -> inertParamsOf(headName!!)
+                            else -> termParamsOf(headName!!)
                         }
                         atom.copy(listOf(head) + atoms.drop(1).mapIndexed { i, arg ->
                             if (i in inert) { termUses(arg, onUse); arg } else walk(arg, false)
@@ -83,7 +83,7 @@ internal class MetaUseWalker(
     companion object {
         /**
          * Forms (as `FunctionRewriter` leaves them) that bind variables in a pattern of their own;
-         * a held parameter inside one is not rewritten — see `FunctionRewriter.holdMetaParams`.
+         * a held parameter inside one is not rewritten — see `FunctionRewriter.heldMetaParams`.
          * `match…` is matched by prefix.
          */
         internal val PATTERN_BINDING_HEADS = setOf(
