@@ -79,15 +79,16 @@ class FunctionRewriter(
      */
     private var dynamicHeads = emptySet<String>()
 
-    /** Heads this file defines by a top-level `=` rule — see [collectDynamicHeads]. */
+    /** Heads this file defines by a top-level `=` rule — see [ruleHeads]. */
     private var declaredHeads = emptySet<String>()
 
     /** Depth of positions whose content is DATA — a rule's text, an inert argument, a pattern. */
     private var dataDepth = 0
 
     override fun rewrite(source: ParsedSource): ParsedSource {
-        val heads = collectDynamicHeads(source.code)
-        dynamicHeads = if (isReducibleName(Predefined.REDUCE)) heads else emptySet()
+        val heads = ruleHeads(source.code, isReducibleName)
+        declaredHeads = heads.declared
+        dynamicHeads = if (isReducibleName(Predefined.REDUCE)) heads.dynamic else emptySet()
         source.code.forEach {
             when (it) {
                 is Expression -> rewriteTopLevelExpression(it)
@@ -97,38 +98,6 @@ class FunctionRewriter(
         }
         val mainPart = if (runs.isNotEmpty()) mkMain() else listOf()
         return ParsedSource(source.filename, mkFunctions() + mainPart)
-    }
-
-    private fun collectDynamicHeads(code: List<Atom>): Set<String> {
-        val declared = mutableSetOf<String>()
-        val nested = mutableSetOf<String>()
-        fun ruleHead(e: Expression): String? =
-            if ((e.atoms.firstOrNull() as? Special)?.value == Predefined.PATTERN && e.atoms.size == 3)
-                ((e.atoms[1] as? Expression)?.atoms?.firstOrNull() as? Symbol)?.name
-            else null
-        // Only a rule an `add-atom` stores or a `remove-atom` drops: a `(= (h …) $x)` elsewhere is a
-        // QUERY — the pattern of a `match` — and `h` may well have no rule at all.
-        fun walk(a: Atom) {
-            if (a !is Expression) return
-            if ((a.atoms.firstOrNull() as? Symbol)?.name in SPACE_EDITS && a.atoms.size == 3) {
-                (a.atoms[2] as? Expression)?.let { e -> ruleHead(e)?.let { nested += it } }
-            }
-            a.atoms.forEach { walk(it) }
-        }
-        code.forEach { form ->
-            when (form) {
-                is Expression -> {
-                    val head = ruleHead(form)
-                    if (head != null) { declared += head; walk(form.atoms[2]) } else walk(form)
-                }
-                is Run -> walk(form.expression)
-                else -> {}
-            }
-        }
-        declaredHeads = declared
-        // A head this file also defines is included: `(= (color) red)` then
-        // `!(add-atom &self (= (color) blue))` makes `(color)` answer both.
-        return nested.filterTo(mutableSetOf()) { !isReducibleName(it) }
     }
 
     /** Argument positions of [expression] whose content is data, not a call — see [dynamicHeads]. */
@@ -143,19 +112,6 @@ class FunctionRewriter(
         }
     }
 
-    private fun hasConstantsInPattern(pattern: Expression): Boolean =
-        pattern.atoms.drop(1).any { it !is Variable }
-
-    /**
-     * A non-linear pattern repeats a variable across argument positions, e.g.
-     * `(= (eq $x $x) T)`. Such a clause only matches when those positions are equal,
-     * so it must compile through the guarded [Match] path, not the unconditional direct call.
-     */
-    private fun hasRepeatedVariables(pattern: Expression): Boolean {
-        val names = pattern.atoms.drop(1).filterIsInstance<Variable>().map { it.name }
-        return names.size != names.toSet().size
-    }
-
     private fun extractFormalParams(expression: Expression): List<Variable> {
         val list = expression.atoms.drop(1).mapNotNull {
             // FIXME: it might be a value
@@ -168,183 +124,6 @@ class FunctionRewriter(
         }
         if (list.size != expression.atoms.size - 1) throw RewriteException(expression)
         return list
-    }
-
-    private fun mkFormalParams(pattern: Expression): List<Variable> {
-        var count = 0
-        return pattern.atoms.drop(1).map { Variable(mkParamName(count++)) }
-    }
-
-    private fun mkParamName(index: Int) = "var${index}"
-
-    /**
-     * Recursively collects variables from a nested pattern expression,
-     * recording their extraction paths relative to the formal parameter.
-     *
-     * For `(And $a $b)` with paramIndex=0:
-     *   $a -> DestructureBinding("a", 0, [1])
-     *   $b -> DestructureBinding("b", 0, [2])
-     *
-     * For `(And (Pair $x $y) $b)` with paramIndex=0:
-     *   $x -> DestructureBinding("x", 0, [1, 1])
-     *   $y -> DestructureBinding("y", 0, [1, 2])
-     *   $b -> DestructureBinding("b", 0, [2])
-     */
-    private fun collectNestedVariables(
-        atom: Atom,
-        paramIndex: Int,
-        currentPath: IntArray,
-        bindings: MutableList<DestructureBinding>,
-        changeVariables: ChangeVariables
-    ) {
-        when (atom) {
-            is Variable -> {
-                bindings.add(DestructureBinding(atom.name, paramIndex, currentPath.copyOf()))
-                val syntheticName = "destr_${paramIndex}_${currentPath.joinToString("_")}"
-                changeVariables[atom.name] = syntheticName
-            }
-            is Expression -> {
-                atom.atoms.forEachIndexed { index, child ->
-                    collectNestedVariables(
-                        child,
-                        paramIndex,
-                        currentPath + index,
-                        bindings,
-                        changeVariables
-                    )
-                }
-            }
-            else -> { /* Symbol, Grounded — nothing to collect */ }
-        }
-    }
-
-    private fun isConstantExpression(atom: Atom): Boolean {
-        when (atom) {
-            is Variable -> return false
-            is Expression -> {
-                atom.atoms.forEach {
-                    if (!isConstantExpression(it)) return false
-                }
-            }
-            else -> return true
-        }
-        return true
-    }
-
-    class ChangeVariables {
-        val changeVariables = mutableMapOf<String, String>()
-
-        private fun rewriteExpression(expression: Expression): Atom =
-            expression.copy(atoms = expression.atoms.map(::rewriteAtom))
-
-        private fun rewriteLambda(lambda: Lambda): Atom =
-            lambda.copy(body = rewriteAtom(lambda.body))
-
-        fun rewriteAtom(atom: Atom): Atom =
-            when (atom) {
-                is Variable -> {
-                    val newName = changeVariables[atom.name]
-                    if (newName != null) Variable(newName) else atom
-                }
-                is Expression -> rewriteExpression(atom)
-                is Lambda -> rewriteLambda(atom)
-                else -> atom
-            }
-
-        operator fun set(name: String, newName: String) {
-            changeVariables[name] = newName
-        }
-
-        fun contains(name: String): Boolean = changeVariables.containsKey(name)
-    }
-
-    private fun substitute(
-        pattern: Pattern,
-        branchIndex: Int,
-    ): Pair<Atom, List<DestructureBinding>> {
-        val changeVariables = ChangeVariables()
-        val destructuredBindings = mutableListOf<DestructureBinding>()
-
-        if (isConstantExpression(pattern.value)) return pattern.value to emptyList()
-        pattern.pattern.atoms.drop(1).forEachIndexed { index, atom ->
-            when (atom) {
-                is Variable -> {
-                    changeVariables[atom.name] = mkParamName(index)
-                }
-                is Expression -> {
-                    collectNestedVariables(atom, index, intArrayOf(), destructuredBindings, changeVariables)
-                }
-                else -> { /* constant — nothing to rename */ }
-            }
-        }
-        // Alpha-rename body-only variables with a per-branch suffix. The Matcher keys bindings
-        // by NAME, so a `$y` bound in one clause would otherwise leak into a sibling clause's
-        // free `$y`. Pattern variables keep their names: they are the call interface, bindings
-        // a caller passes in and reads back (`$x` in `(deduce (… $x))`).
-        val bodyVars = mutableSetOf<String>()
-        pattern.value.collectVariableNamesInto(bodyVars)
-        bodyVars.forEach { name ->
-            if (!changeVariables.contains(name)) {
-                changeVariables[name] = "${name}__c$branchIndex"
-            }
-        }
-        return changeVariables.rewriteAtom(pattern.value) to destructuredBindings
-    }
-
-    private fun mkCond(params: List<Variable>, pattern: Expression): Expression? {
-        val cond = mutableListOf<Expression>()
-        if (pattern.atoms.size == 1) return null
-        // Track the first param a pattern variable bound to, so a repeated variable
-        // (`(eq $x $x)`) emits an equality guard between the two argument positions.
-        val seenVars = mutableMapOf<String, Variable>()
-        params.zip(pattern.atoms.drop(1)).forEach { (variable, atom) ->
-            when (atom) {
-                is Grounded<*>, is Symbol, is Expression -> {
-                    cond.add(Expression(Special(Predefined.COND_EQ), variable, atom, position = pattern.position))
-                }
-                is Variable -> {
-                    val first = seenVars[atom.name]
-                    if (first != null) {
-                        cond.add(Expression(Special(Predefined.COND_EQ), first, variable, position = pattern.position))
-                    } else {
-                        seenVars[atom.name] = variable
-                    }
-                }
-                else -> { /* nothing to guard */ }
-            }
-        }
-        if (cond.isEmpty()) return null
-        var result: Expression = cond[0]
-        cond.drop(1).forEach {
-            result = Expression(Special(Predefined.AND), result, it)
-        }
-        return result
-    }
-
-    /**
-     * The parameter positions of a `(-> T1 T2 … R)` declaration written literally as `Atom`. Only a
-     * flat arrow is inspected: a nested `(-> …)` parameter is a function value, not a term to hold
-     * unreduced. `%Undefined%` is deliberately NOT included — it is the gradual wildcard, and its
-     * argument is an ordinary value.
-     */
-    private fun literalAtomIndices(declaration: Atom, metaType: String = "Atom"): Set<Int> {
-        val types = arrowTypes(declaration) ?: return emptySet()
-        // drop the arrow itself and the result type
-        val params = types.drop(1).dropLast(1)
-        // The surface spelling, as `asType()` matches it below — `GroundedType`'s own name is private.
-        return params.indices.filter { (params[it] as? Symbol)?.name == metaType }.toSet()
-    }
-
-    /** Whether a `(-> …)` declaration writes its result type literally as `Atom`. */
-    private fun declaresAtomResult(declaration: Atom): Boolean =
-        (arrowTypes(declaration)?.takeIf { it.size >= 2 }?.last() as? Symbol)?.name == "Atom"
-
-    private fun arrowTypes(declaration: Atom): List<Atom>? {
-        val types = (declaration as? Expression)?.atoms ?: return null
-        if ((types.firstOrNull() as? Symbol)?.name != Predefined.ARROW &&
-            (types.firstOrNull() as? Special)?.value != Predefined.ARROW
-        ) return null
-        return types
     }
 
     /**
@@ -460,9 +239,7 @@ class FunctionRewriter(
         val held = holdMetaParams()
         val relationalCallees = relationalCallees(patterns.mapValues { (_, list) -> list.map { it.pattern to it.value } }, runs)
         return patterns.map { (name, list) ->
-            if (list.size == 1 && !hasConstantsInPattern(list[0].pattern) &&
-                !hasRepeatedVariables(list[0].pattern)
-            ) {
+            if (list.size == 1 && isPlainClause(list[0].pattern)) {
                 val pattern = list[0]
                 FunctionDefinition(
                     name,
@@ -497,7 +274,7 @@ class FunctionRewriter(
                     params,
                     arrowType,
                     Match(list.mapIndexed { branchIndex, it ->
-                        val (body, bindings) = substitute(it, branchIndex)
+                        val (body, bindings) = lowerClauseBody(it.pattern, it.value, branchIndex)
                         MatchBranch(
                             mkCond(params, it.pattern),
                             body,
@@ -562,29 +339,6 @@ class FunctionRewriter(
             else -> atom
         }
 
-    private fun mkArrow(expression: Expression): Atom {
-        val components = expression.atoms.drop(1).map {
-            when {
-                // A nested arrow is a function type and folds into an inner `ArrowType`. Any other
-                // parenthesised type — `($F $a)`, `(Pair $a $b)` — is a type application, left for
-                // `asType` to erase to `Atom`; it must not be read as a function type.
-                it is Expression && it.isArrow() -> mkArrow(it)
-                else -> it
-            }
-        }
-        // `(->)` — an arrow with no components — is hyperon's unit type, e.g.
-        // `(: add-atoms (-> SpaceType Expression (->)))`; not a function type. It maps to ATOM
-        // rather than UNIT, like `println!`: the unit value is the expression `()`, and a void
-        // return cannot be bound by a `let`.
-        if (components.isEmpty()) return GroundedType.ATOM
-        return ArrowType(components)
-    }
-
-    /** Whether this type-position expression is a function type `(-> …)` rather than a type
-     *  application like `($F $a)`. */
-    private fun Expression.isArrow(): Boolean =
-        atoms.firstOrNull().let { it is Special && it.value == Predefined.ARROW }
-
     /**
      * minimal MeTTa's explicit evaluation bracket. `(function X)` reduces X one step at a time
      * until it becomes `(return $v)`, and yields that `$v`. Both halves are rewritten away
@@ -623,9 +377,7 @@ class FunctionRewriter(
      */
     private fun isMultivaluedFunction(name: String): Boolean {
         val list = patterns[name] ?: return false
-        return !(list.size == 1 &&
-            !hasConstantsInPattern(list[0].pattern) &&
-            !hasRepeatedVariables(list[0].pattern))
+        return !(list.size == 1 && isPlainClause(list[0].pattern))
     }
 
 
@@ -922,34 +674,6 @@ class FunctionRewriter(
         runs.add(rewriteAtom(unifyLowering.lowerUnifyForms(run.expression, emptySet())))
     }
 
-    /**
-     * Lower a type-position atom to a [GroundedType] / [ArrowType]. Everything that isn't a
-     * known ground type — user types (`Either`, `Pair $a $b`), `%Undefined%`, type variables —
-     * erases to [GroundedType.ATOM], i.e. `Object` on the JVM.
-     */
-    private fun Atom.asType(): Atom =
-        when (this) {
-            is Symbol -> when (name) {
-                "Int" -> GroundedType.INT
-                "Long" -> GroundedType.LONG
-                "Double" -> GroundedType.DOUBLE
-                "Boolean", "Bool" -> GroundedType.BOOLEAN
-                "String" -> GroundedType.STRING
-                "Unit" -> GroundedType.UNIT
-                "Atom" -> GroundedType.ATOM
-                "Any" -> GroundedType.ANY
-                "Expression" -> GroundedType.EXPRESSION
-                "List" -> GroundedType.LIST
-                "Nothing" -> GroundedType.NOTHING
-                "Space" -> GroundedType.SPACE
-                else -> GroundedType.ATOM
-            }
-            is ArrowType -> ArrowType(types = types.map { it.asType() })
-            is Variable -> GroundedType.ATOM
-            is Expression -> GroundedType.ATOM
-            else -> GroundedType.ATOM
-        }
-
     companion object {
         private const val MAX_HOLD_ROUNDS = 8
 
@@ -958,8 +682,6 @@ class FunctionRewriter(
         /** hyperon's minimal-MeTTa sequencing primitive; rewritten onto `let`. */
         internal const val CHAIN_KEYWORD = "chain"
 
-        private const val ADD_ATOM = "add-atom"
-        private val SPACE_EDITS = setOf(ADD_ATOM, "remove-atom")
         private const val SUPERPOSE = "superpose"
         private const val COLLAPSE = "collapse"
         private const val UNION_ATOM = "union-atom"
