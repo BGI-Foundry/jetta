@@ -144,7 +144,7 @@ class LetRewriter : Rewriter {
     private fun sourceQuotePattern(lhs: Atom): Atom {
         if (!lhs.isQuoteForm()) return lhs
         val inner = lhs.atoms[1]
-        return if (inner is Expression && (inner.atoms.firstOrNull() as? Symbol)?.name == Predefined.QUOTE) inner else lhs
+        return if (inner is Expression && inner.headName() == Predefined.QUOTE) inner else lhs
     }
 
     /** Variable names occurring in [pattern], in document order, deduplicated. */

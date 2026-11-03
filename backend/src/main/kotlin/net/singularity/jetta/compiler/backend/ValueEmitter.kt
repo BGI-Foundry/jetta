@@ -360,7 +360,7 @@ internal class ValueEmitter(scope: EmitScope) : EmitScope by scope {
 
     /** A `(__force $x)` that `FunctionRewriter.holdMetaParams` wrapped around a held parameter. */
     internal fun isForcedHeldParam(arg: Expression): Boolean =
-        arg.atoms.size == 2 && (arg.atoms[0] as? Symbol)?.name == Predefined.FORCE && arg.atoms[1] is Variable &&
+        arg.atoms.size == 2 && arg.headName() == Predefined.FORCE && arg.atoms[1] is Variable &&
             arg.resolved != null
 
     /**

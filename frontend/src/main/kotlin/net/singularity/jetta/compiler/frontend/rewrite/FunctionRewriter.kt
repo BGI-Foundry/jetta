@@ -239,7 +239,7 @@ class FunctionRewriter(
         val held = holdMetaParams()
         val relationalCallees = relationalCallees(patterns.mapValues { (_, list) -> list.map { it.pattern to it.value } }, runs)
         return patterns.map { (name, list) ->
-            if (list.size == 1 && isPlainClause(list[0].pattern)) {
+            if (isDirectCall(list)) {
                 val pattern = list[0]
                 FunctionDefinition(
                     name,
@@ -371,14 +371,16 @@ class FunctionRewriter(
     ) + specialAliases.keys
 
     /**
-     * Whether [name] is a multivalued (List-returning) function, mirroring the
-     * single-clause/linear test in [mkFunctions]: a function is single-valued only if it
-     * has exactly one clause with no constants and no repeated variables in its pattern.
+     * Whether [name] is a multivalued (List-returning) function: one [mkFunctions] compiles to a
+     * [Match] rather than a direct call (see [isDirectCall]).
      */
     private fun isMultivaluedFunction(name: String): Boolean {
         val list = patterns[name] ?: return false
-        return !(list.size == 1 && isPlainClause(list[0].pattern))
+        return !isDirectCall(list)
     }
+
+    /** A single clause binding each argument to a distinct variable compiles to a direct call. */
+    private fun isDirectCall(clauses: List<Pattern>): Boolean = clauses.size == 1 && isPlainClause(clauses[0].pattern)
 
 
     /**
@@ -525,7 +527,7 @@ class FunctionRewriter(
 
     /** A call to a function of this file, a builtin or a linked one — not a data tuple. */
     private fun isCall(atom: Atom): Boolean {
-        val name = ((atom as? Expression)?.atoms?.firstOrNull() as? Symbol)?.name ?: return false
+        val name = atom.headName() ?: return false
         return name in declaredHeads || isReducibleName(name)
     }
 
@@ -542,10 +544,10 @@ class FunctionRewriter(
      * `(function (chain (cons-atom + (1 2)) $x (return $x)))` answers the term `(+ 1 2)`.
      */
     private fun forceLetTemplate(expression: Expression): Expression? {
-        if ((expression.atoms[0] as? Symbol)?.name != LetRewriter.LET_KEYWORD || expression.atoms.size != 4) return null
+        if (expression.headName() != LetRewriter.LET_KEYWORD || expression.atoms.size != 4) return null
         if (expression in chainLets) return null
         val v = expression.atoms[1] as? Variable ?: return null
-        val source = ((expression.atoms[2] as? Expression)?.atoms?.firstOrNull() as? Symbol)?.name ?: return null
+        val source = expression.atoms[2].headName() ?: return null
         if (source !in TERM_BUILDERS && source !in literalAtomResults) return null
         if (!isReducibleName(Predefined.FORCE)) return null
         var forced = false

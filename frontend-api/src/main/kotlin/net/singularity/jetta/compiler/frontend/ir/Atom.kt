@@ -30,3 +30,6 @@ fun Atom.anyInExpressions(predicate: (Atom) -> Boolean): Boolean =
 
 /** Whether this atom mentions a variable (see [anyInExpressions]). */
 fun Atom.hasVariable(): Boolean = anyInExpressions { it is Variable }
+
+/** The name of this expression's head when that head is a [Symbol]; null for any other atom. */
+fun Atom?.headName(): String? = ((this as? Expression)?.atoms?.firstOrNull() as? Symbol)?.name

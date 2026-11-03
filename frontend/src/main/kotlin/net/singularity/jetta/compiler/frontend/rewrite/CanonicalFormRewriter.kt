@@ -235,11 +235,11 @@ class CanonicalFormRewriter(
         // registered leaf call; the parent is lifted over its result bag:
         // `(ift (And …) T)` → `flat-map?(\$c. (ift $c T), (And …))`. Such arguments are
         // replaced by a fresh variable and lifted below. Under a barrier they are passed whole.
-        val isBarrierParent = (expression.atoms.getOrNull(0) as? Symbol)?.name in Predefined.BARRIER_FUNCTIONS
+        val isBarrierParent = expression.headName() in Predefined.BARRIER_FUNCTIONS
         // Inert-ATOM parameters (`get-type`, JvmMethod.inertAtomParams) take the unreduced
         // term, so such an argument is never lifted: `(get-type (Mortal Plato))` must see
         // `(Mortal Plato)`, not its reductions.
-        val inertParams = context.inertParamsOf((expression.atoms.getOrNull(0) as? Symbol)?.name)
+        val inertParams = context.inertParamsOf(expression.headName())
         val compoundLifts = mutableListOf<Triple<Int, Atom, Atom?>>()
         fun rewriteOrLift(atom: Atom): Atom {
             multivaluedCalls[atom.id]?.let { return mkVariable(it, expression.position) }
@@ -500,7 +500,7 @@ class CanonicalFormRewriter(
                         // A `match` as the value of such an application — `(let $v (match …) B)` —
                         // binds `$v` once per result, as in the reference, so it is lifted here.
                         if (!barrierArg) atom.atoms.drop(1).forEach { arg ->
-                            if (arg is Expression && (arg.atoms.firstOrNull() as? Symbol)?.name == "match") {
+                            if (arg is Expression && arg.headName() == "match") {
                                 val scopeId = reducedScopeId ?: getScopeId(arg)
                                 if (scopeId != arg.id) {
                                     multivaluedCalls[arg.id] = variableCount
@@ -536,7 +536,7 @@ class CanonicalFormRewriter(
                 } else {
                     // A function call scopes its multivalued children to itself, so the
                     // flat-map chain wraps the call.
-                    val headName = (atom.atoms[0] as? Symbol)?.name
+                    val headName = atom.headName()
                     // A multivalued COMPOUND — `(And (prevents …) (makes …))` — is compound-lifted
                     // in rewriteExpression. Its leaf calls bubble to the parent scope, so a
                     // variable they bind (`$z`) is in scope for the enclosing call
@@ -559,7 +559,7 @@ class CanonicalFormRewriter(
                         atom.id
                     } else reducedScopeId
 
-                    val childIsBarrierArg = (atom.atoms[0] as? Symbol)?.name in Predefined.BARRIER_FUNCTIONS
+                    val childIsBarrierArg = atom.headName() in Predefined.BARRIER_FUNCTIONS
 
                     // An inert-ATOM argument (`get-type`) stays raw in rewriteExpression, so
                     // nothing inside it may register a lift.
@@ -592,7 +592,7 @@ class CanonicalFormRewriter(
     }
 
     private fun isScalarBarrierCall(atom: Expression): Boolean {
-        val name = (atom.atoms[0] as? Symbol)?.name ?: return false
+        val name = atom.headName() ?: return false
         return name in Predefined.BARRIER_FUNCTIONS && !isMultivaluedHead(name, atom.atoms.size - 1)
     }
 

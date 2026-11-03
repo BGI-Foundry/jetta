@@ -14,13 +14,13 @@ internal fun ruleHeads(code: List<Atom>, isReducibleName: (String) -> Boolean): 
     val nested = mutableSetOf<String>()
     fun ruleHead(e: Expression): String? =
         if ((e.atoms.firstOrNull() as? Special)?.value == Predefined.PATTERN && e.atoms.size == 3)
-            ((e.atoms[1] as? Expression)?.atoms?.firstOrNull() as? Symbol)?.name
+            e.atoms[1].headName()
         else null
     // Only a rule an `add-atom` stores or a `remove-atom` drops: a `(= (h …) $x)` elsewhere is a
     // QUERY — the pattern of a `match` — and `h` may well have no rule at all.
     fun walk(a: Atom) {
         if (a !is Expression) return
-        if ((a.atoms.firstOrNull() as? Symbol)?.name in SPACE_EDITS && a.atoms.size == 3) {
+        if (a.headName() in SPACE_EDITS && a.atoms.size == 3) {
             (a.atoms[2] as? Expression)?.let { e -> ruleHead(e)?.let { nested += it } }
         }
         a.atoms.forEach { walk(it) }

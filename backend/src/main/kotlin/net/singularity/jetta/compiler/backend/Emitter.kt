@@ -216,15 +216,8 @@ class Emitter(
     private fun computeMemoizable(functions: List<FunctionDefinition>): Set<String> {
         val byName = functions.associateBy { it.name }
 
-        fun bodyPure(atom: Atom): Boolean = when (atom) {
-            is Match, is Lambda -> false
-            is Expression -> {
-                val head = (atom.atoms.firstOrNull() as? Symbol)?.name
-                if (head != null && head in IMPURE_EXTERNALS) false
-                else atom.atoms.all { bodyPure(it) }
-            }
-            else -> true
-        }
+        fun bodyPure(atom: Atom): Boolean =
+            !atom.anyInExpressions { it is Match || it is Lambda || it.headName() in IMPURE_EXTERNALS }
 
         fun localOk(f: FunctionDefinition): Boolean =
             !f.name.startsWith("__") &&
@@ -236,7 +229,7 @@ class Emitter(
 
         fun callees(atom: Atom, acc: MutableSet<String>) {
             if (atom is Expression) {
-                (atom.atoms.firstOrNull() as? Symbol)?.name?.let { if (it in byName) acc.add(it) }
+                atom.headName()?.let { if (it in byName) acc.add(it) }
                 atom.atoms.forEach { callees(it, acc) }
             }
         }

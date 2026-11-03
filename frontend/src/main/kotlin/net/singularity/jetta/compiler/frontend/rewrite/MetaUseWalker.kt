@@ -38,7 +38,7 @@ internal class MetaUseWalker(
             is Expression -> {
                 val atoms = atom.atoms
                 val head = atoms.firstOrNull() ?: return atom
-                val headName = (head as? Symbol)?.name ?: (head as? Special)?.value
+                val headName = head.operatorName()
                 when {
                     headName == Predefined.QUOTE -> {
                         atoms.drop(1).forEach { sub -> termUses(sub, onUse) }

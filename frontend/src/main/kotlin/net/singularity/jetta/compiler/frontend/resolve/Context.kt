@@ -97,7 +97,7 @@ class Context private constructor(
                 else -> it.body
             }
             if (lastCall is Expression &&
-                (lastCall.atoms[0] as? Symbol)?.name == func.name
+                lastCall.headName() == func.name
             ) {
                 it.arrowType = if (func.isMultivalued()) {
                     it.annotations.add(PredefinedAtoms.MULTIVALUED)
@@ -430,7 +430,7 @@ class Context private constructor(
             val ordinal = runOrdinal(def.name) ?: return@forEach
             val body = def.body as? Expression ?: return@forEach
             if (body.atoms.size != 3) return@forEach
-            if ((body.atoms[0] as? Symbol)?.name != Visibility.IMPORT) return@forEach
+            if (body.headName() != Visibility.IMPORT) return@forEach
             val target = (body.atoms[1] as? Symbol)?.name ?: return@forEach
             val module = (body.atoms[2] as? Symbol)?.name ?: return@forEach
             put(ordinal, target to module)

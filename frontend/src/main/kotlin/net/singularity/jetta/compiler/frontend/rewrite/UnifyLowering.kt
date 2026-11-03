@@ -112,7 +112,7 @@ internal class UnifyLowering(
         fun sym(name: String) = Symbol(name, position = position)
         fun expr(vararg atoms: Atom) = Expression(atoms.toList(), position = position)
         val caseVar = Variable(CASE_VARIABLE, position = position)
-        val isEmptyClause = { c: Expression -> (c.atoms[0] as? Symbol)?.name == "Empty" }
+        val isEmptyClause = { c: Expression -> c.headName() == "Empty" }
         var chain: Atom = expr(sym("empty"))
         for (clause in clauses.filterNot(isEmptyClause).asReversed()) {
             chain = expr(sym(UNIFY_KEYWORD), caseVar, clause.atoms[0], clause.atoms[1], chain)
@@ -169,7 +169,7 @@ internal class UnifyLowering(
         val head = atom.atoms[0]
         if (head.isAnyQuoteHead()) return false
         // The parser already makes `if` a `Special`; `unify`/`case` are still Symbols here.
-        val name = (head as? Symbol)?.name ?: (head as? Special)?.value
+        val name = head.operatorName()
         if ((name == Predefined.IF && atom.atoms.size == 4) ||
             (name == UNIFY_KEYWORD && atom.atoms.size == 5) ||
             (name == CASE_KEYWORD && atom.atoms.size == 3)

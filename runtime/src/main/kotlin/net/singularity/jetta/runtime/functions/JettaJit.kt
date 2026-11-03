@@ -14,6 +14,7 @@ import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.hasVariable
+import net.singularity.jetta.compiler.frontend.ir.operatorName
 import net.singularity.jetta.compiler.frontend.resolve.Context
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
@@ -108,9 +109,7 @@ object JettaJit {
      */
     private fun isRunnableProgram(atom: Atom): Boolean {
         if (atom !is Expression) return false
-        val head = atom.atoms.firstOrNull() ?: return false
-        if (head !is Symbol && head !is Special) return false
-        val headName = (head as? Symbol)?.name ?: (head as? Special)?.value
+        val headName = atom.atoms.firstOrNull().operatorName() ?: return false
         if (headName in BINDING_HEADS) return true
         return !atom.hasVariable()
     }

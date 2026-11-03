@@ -289,15 +289,8 @@ internal class EmitContext(
         return bodyTouchesMatcher(fn.body)
     }
 
-    private fun bodyTouchesMatcher(atom: Atom): Boolean = when (atom) {
-        is Match -> true
-        is Lambda -> true
-        is Expression -> {
-            if (atom.atoms.isEmpty()) false
-            else if ((atom.atoms[0] as? Symbol)?.name == "match") true
-            else if (atom.resolved?.isMultiValued == true) true
-            else atom.atoms.any { bodyTouchesMatcher(it) }
-        }
-        else -> false
+    private fun bodyTouchesMatcher(atom: Atom): Boolean = atom.anyInExpressions {
+        it is Match || it is Lambda ||
+            it is Expression && it.atoms.isNotEmpty() && (it.headName() == "match" || it.resolved?.isMultiValued == true)
     }
 }

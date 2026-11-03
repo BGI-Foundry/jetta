@@ -96,7 +96,7 @@ internal class MatchTemplateLowering(
             val nestedCalls = collectNestedFunctionCalls(template)
             if (nestedCalls.size == 1) {
                 val call = nestedCalls[0]
-                val callName = (call.atoms[0] as? Symbol)?.name
+                val callName = call.headName()
                 val matchVars = expression.atoms[2].variableNames()
                 val callVars = call.variableNames().intersect(matchVars)
                 // Only a multivalued call is lifted: map?/flat-map? need it to return a List.
@@ -250,11 +250,7 @@ internal class MatchTemplateLowering(
      */
     private fun templateIsGroundedOp(atom: Atom): Boolean {
         if (atom !is Expression || atom.atoms.size != 3) return false
-        val op = when (val h = atom.atoms[0]) {
-            is Special -> h.value
-            is Symbol -> h.name
-            else -> return false
-        }
+        val op = atom.atoms[0].operatorName() ?: return false
         return op in groundedOpNames
     }
 
@@ -267,7 +263,7 @@ internal class MatchTemplateLowering(
      */
     private fun templateHasReducibleCall(atom: Atom): Boolean = when (atom) {
         is Expression -> {
-            val headName = (atom.atoms.firstOrNull() as? Symbol)?.name
+            val headName = atom.headName()
             val headIsReducible = headName != null && headName != "match" &&
                 (isUserFunction(headName) || isReducibleName(headName))
             headIsReducible || atom.atoms.any { templateHasReducibleCall(it) }
