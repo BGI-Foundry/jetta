@@ -996,6 +996,10 @@ class Context private constructor(
     /** Resolve a call head knowing how many arguments the call site passes; see [SymbolTable.resolve]. */
     fun resolve(name: String, arity: Int): ResolvedSymbol? = symbols.resolve(name, arity)
 
+    /** Argument positions of [name] that take the unreduced term; see [JvmMethod.inertAtomParams]. */
+    fun inertParamsOf(name: String?): Set<Int> =
+        name?.let { resolve(it)?.jvmMethod?.inertAtomParams }.orEmpty()
+
     private object Visibility {
         const val SELF = "&self"
         const val IMPORT = "import!"

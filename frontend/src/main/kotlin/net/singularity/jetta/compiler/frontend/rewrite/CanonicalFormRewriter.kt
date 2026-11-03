@@ -239,8 +239,7 @@ class CanonicalFormRewriter(
         // Inert-ATOM parameters (`get-type`, JvmMethod.inertAtomParams) take the unreduced
         // term, so such an argument is never lifted: `(get-type (Mortal Plato))` must see
         // `(Mortal Plato)`, not its reductions.
-        val inertParams = (expression.atoms.getOrNull(0) as? Symbol)?.name
-            ?.let { context.resolve(it)?.jvmMethod?.inertAtomParams } ?: emptySet()
+        val inertParams = context.inertParamsOf((expression.atoms.getOrNull(0) as? Symbol)?.name)
         val compoundLifts = mutableListOf<Triple<Int, Atom, Atom?>>()
         fun rewriteOrLift(atom: Atom): Atom {
             multivaluedCalls[atom.id]?.let { return mkVariable(it, expression.position) }
@@ -564,8 +563,7 @@ class CanonicalFormRewriter(
 
                     // An inert-ATOM argument (`get-type`) stays raw in rewriteExpression, so
                     // nothing inside it may register a lift.
-                    val headInertParams = headName
-                        ?.let { context.resolve(it)?.jvmMethod?.inertAtomParams } ?: emptySet()
+                    val headInertParams = context.inertParamsOf(headName)
 
                     atom.atoms.drop(1).forEachIndexed { i, it ->
                         if (i in headInertParams) return@forEachIndexed

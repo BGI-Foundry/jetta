@@ -18,7 +18,7 @@ fun preResolutionRewriter(
         FunctionRewriter(
             messageCollector, context.getSpace(), ownAtoms,
             isReducibleName = { context.resolve(it) != null },
-            inertParamsOf = { context.resolve(it)?.jvmMethod?.inertAtomParams.orEmpty() },
+            inertParamsOf = context::inertParamsOf,
         )
     }
     add { LetRewriter() }
