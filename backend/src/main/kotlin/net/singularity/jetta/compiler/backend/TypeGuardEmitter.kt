@@ -15,7 +15,7 @@ internal class TypeGuardEmitter(scope: EmitScope) : EmitScope by scope {
     /**
      * Eval-time `BadArgType` prologue for a `(: f (-> …))`-declared function: before any clause
      * matches, rebuild `(f arg…)` from the parameters and ask
-     * [net.singularity.jetta.runtime.JettaProgram.typeCheckError]; a non-null `(Error …)` is
+     * [net.singularity.jetta.runtime.TypeChecks.typeCheckError]; a non-null `(Error …)` is
      * returned at once (`(Add S Z)` errors instead of reducing), null falls through.
      *
      * Emitted only for declared functions with all-`Atom` params and a scalar `Atom` return (a
@@ -123,11 +123,11 @@ internal class TypeGuardEmitter(scope: EmitScope) : EmitScope by scope {
             operands.none { it is Variable } &&
             operators.numericCompareType(operands[0], operands[1]) == null
 
-    /** Calls `JettaProgram.typeCheckError` on the Atom on the stack: an `(Error …)` atom or null. */
+    /** Calls `TypeChecks.typeCheckError` on the Atom on the stack: an `(Error …)` atom or null. */
     private fun emitTypeCheckErrorCall(mv: LocalVariablesSorter) {
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
-            RuntimeNames.JETTA_PROGRAM,
+            RuntimeNames.TYPE_CHECKS,
             "typeCheckError",
             "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
             false,

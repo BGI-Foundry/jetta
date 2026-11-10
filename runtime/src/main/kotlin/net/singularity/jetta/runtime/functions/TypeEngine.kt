@@ -1,7 +1,6 @@
 package net.singularity.jetta.runtime.functions
 
 import net.singularity.jetta.compiler.frontend.ir.Atom
-import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Predefined

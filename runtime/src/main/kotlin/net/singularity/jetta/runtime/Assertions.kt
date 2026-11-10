@@ -23,7 +23,7 @@ object Assertions {
     private data class ExprKey(val atoms: List<Any?>)
 
     private fun normalize(value: Any?): Any? =
-        when (val value = JettaProgram.deref(value)) {
+        when (val value = States.deref(value)) {
             is BoundAtom -> normalize(value.atom)
             is Grounded<*> -> value.value
             // Booleans: `Grounded<Boolean>`, raw Boolean and the symbols `True`/`False` all compare equal.
@@ -153,7 +153,7 @@ object Assertions {
     }
 
     private fun unwrap(value: Any?): Any? =
-        when (val v = JettaProgram.deref(value)) {
+        when (val v = States.deref(value)) {
             is BoundAtom -> unwrap(v.atom)
             else -> v
         }

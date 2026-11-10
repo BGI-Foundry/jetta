@@ -12,7 +12,7 @@ internal class UnifyLowering(
     private val isReducibleName: (String) -> Boolean,
 ) {
     /**
-     * Lower minimal MeTTa's `(unify $a $b $then $else)` onto the runtime `JettaProgram.unifyMatch`
+     * Lower minimal MeTTa's `(unify $a $b $then $else)` onto the runtime `Evaluation.unifyMatch`
      * helper — `(unifyMatch (names…) $a $b (\ (names…) $then) (\ () $else))`.
      *
      * The two atoms are unified symmetrically (the pattern may be on either side), and only the
@@ -43,7 +43,7 @@ internal class UnifyLowering(
                 Symbol(UNIFY_MATCH_KEYWORD, position = expression.position),
                 // The parameter NAMES, as Symbols: the runtime helper needs them to pass the
                 // bindings positionally, and a quoted Symbol never collapses to a slot the way a
-                // quoted Variable would. See JettaProgram.unifyMatch.
+                // quoted Variable would. See Evaluation.unifyMatch.
                 Expression(bound.map { Symbol(it) }, position = expression.position),
                 lowerUnifyForms(a, scope),
                 lowerUnifyForms(b, scope),

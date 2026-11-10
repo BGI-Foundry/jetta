@@ -1,7 +1,6 @@
 package net.singularity.jetta.runtime.functions
 
 import net.singularity.jetta.compiler.frontend.ir.Atom
-import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.bare
@@ -94,7 +93,7 @@ object GroundedOps {
      * Dispatch a binary grounded operator by its surface symbol. Returns the computed
      * `Grounded`/`True`/`False`, or null when [op] is not a grounded operator or an operand
      * is not a number ("not computable" — leave the application inert). Used by the runtime
-     * template reducer (`JettaProgram.reduceGrounded`) and [TypeEngine], so a template like
+     * template reducer (`Spaces.reduceGrounded`) and [TypeEngine], so a template like
      * `(- $y $x)` evaluates over operands that arrive as `Grounded` numbers at run time.
      */
     @JvmStatic

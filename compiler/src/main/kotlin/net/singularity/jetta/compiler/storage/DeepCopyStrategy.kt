@@ -14,7 +14,7 @@ import java.nio.file.Paths
 /**
  * The default strategy: each module's serialized space holds only its own top-level atoms.
  *
- * `import!` is a runtime, order-sensitive copy (`JettaProgram.import!`), as hyperon's
+ * `import!` is a runtime, order-sensitive copy (`Spaces.import!`), as hyperon's
  * `match &self` requires: a `match` before an `import!` must not see the imported atoms.
  * [manifestExtensionFor] lists every reachable module so `init` loads its `.jtsf` for that
  * copy. Atom instances may be shared (the IR is immutable), but each space is a fresh

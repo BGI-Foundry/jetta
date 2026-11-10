@@ -108,7 +108,7 @@ internal class ValueEmitter(scope: EmitScope) : EmitScope by scope {
     /**
      * An inert application like `(Cons S (Cons Z Nil))` has no compiled function and hence no
      * [TypeGuardEmitter.maybeEmitTypeCheckPrologue]; check it against the head's declared arrow here.
-     * `JettaProgram.typeCheckInert` answers the `(Error …)` term or the term itself, an
+     * `TypeChecks.typeCheckInert` answers the `(Error …)` term or the term itself, an
      * `Expression` either way.
      */
     private fun maybeEmitInertTypeCheck(mv: LocalVariablesSorter, atom: Atom) {
@@ -117,7 +117,7 @@ internal class ValueEmitter(scope: EmitScope) : EmitScope by scope {
         if (head.name !in declaredArrowNames) return
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
-            RuntimeNames.JETTA_PROGRAM,
+            RuntimeNames.TYPE_CHECKS,
             "typeCheckInert",
             "(Lnet/singularity/jetta/compiler/frontend/ir/Expression;)" +
                 "Lnet/singularity/jetta/compiler/frontend/ir/Expression;",

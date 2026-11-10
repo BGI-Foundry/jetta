@@ -52,8 +52,6 @@ private fun fn(vararg types: Atom) = ArrowType(*types)
 /** A unary function value, as `ifEqual`/`unifyMatch` branches and the `letMatch` body. */
 private val THUNK = fn(ATOM, ATOM)
 
-private val P = RuntimeNames.JETTA_PROGRAM
-
 private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(RuntimeNames.RANDOM, "random", null, impure = true, descriptor = "()D"))
     add(Builtin(RuntimeNames.RANDOM, "seed", null, impure = true, descriptor = "(J)V"))
@@ -83,7 +81,7 @@ private val EXTERNALS: List<Builtin> = buildList {
     // The space is ANY in every space-taking builtin: a baked `&name` String or an Atom arriving
     // through a variable, as in the stdlib's `(= (add-reduct $dst $atom) (add-atom $dst $atom))`.
     // The pattern is Atom, not Expression, so `(match &kb $x $x)` is legal.
-    add(Builtin(P, "match", fn(ANY, ATOM, ATOM, ATOMS), impure = true))
+    add(Builtin(RuntimeNames.SPACES, "match", fn(ANY, ATOM, ATOM, ATOMS), impure = true))
     // `matchReduce`: results go through the grounded-op reducer, for a template that is a
     // grounded-operator expression (`(- $y $x)`). `matchReduceDeep`: through the FULL evaluator,
     // for a template that is a bare variable (for `(= <head> $x)` it is a rule BODY that hyperon
@@ -91,7 +89,7 @@ private val EXTERNALS: List<Builtin> = buildList {
     // nested calls are over the match's own pattern variables, which a compiled template lambda
     // would capture before the match binds them.
     for (op in listOf("matchReduce", "matchReduceDeep", "matchReduceTemplate")) {
-        add(Builtin(P, op, fn(ANY, ATOM, ATOM, ATOMS), impure = true))
+        add(Builtin(RuntimeNames.SPACES, op, fn(ANY, ATOM, ATOM, ATOMS), impure = true))
     }
     add(Builtin(RuntimeNames.CONVERT, "superpose", fn(ATOM, ATOMS), terms = setOf(0), impure = true))
     // `__superpose`: the same enumeration over an argument that IS evaluated (it is not `superpose`
@@ -107,19 +105,19 @@ private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(RuntimeNames.CONVERT, "__unquote", fn(ANY, ATOM)))
     // Space mutation. The atom is stored as written (the reference declares it `Atom`): an added
     // rule must not have its body evaluated. `add-reduct` is the library's reducing variant.
-    add(Builtin(P, "add-atom", fn(ANY, ATOM, ATOM), inert = setOf(1), impure = true))
-    add(Builtin(P, "remove-atom", fn(ANY, ATOM, ATOM), inert = setOf(1), impure = true))
-    add(Builtin(P, "get-atoms", fn(ANY, ATOMS), impure = true))
+    add(Builtin(RuntimeNames.SPACES, "add-atom", fn(ANY, ATOM, ATOM), inert = setOf(1), impure = true))
+    add(Builtin(RuntimeNames.SPACES, "remove-atom", fn(ANY, ATOM, ATOM), inert = setOf(1), impure = true))
+    add(Builtin(RuntimeNames.SPACES, "get-atoms", fn(ANY, ATOMS), impure = true))
     // `import!`: runtime, order-sensitive module import. The module is ATOM so the bare module
     // Symbol is not reduced.
-    add(Builtin(P, "import!", fn(ANY, ATOM, ATOM), terms = setOf(1), impure = true))
+    add(Builtin(RuntimeNames.SPACES, "import!", fn(ANY, ATOM, ATOM), terms = setOf(1), impure = true))
     // `is-var`: the argument is ATOM so a variable arrives as a Variable, not as its binding.
-    add(Builtin(P, "is-var", fn(ATOM, ATOM)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "is-var", fn(ATOM, ATOM)))
     // `decons-atom` / `cons-atom`: the split/prepend pair the reference stdlib builds its list
     // operations on. `decons-atom` yields the two-element `(head (tail…))` shape, which makes the
     // two exact inverses.
-    add(Builtin(P, "decons-atom", fn(ATOM, ATOM), terms = setOf(0)))
-    add(Builtin(P, "cons-atom", fn(ATOM, ATOM, ATOM), terms = setOf(0, 1)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "decons-atom", fn(ATOM, ATOM), terms = setOf(0)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "cons-atom", fn(ATOM, ATOM, ATOM), terms = setOf(0, 1)))
     // The reference stdlib's `*-math` family plus `min-atom`/`max-atom`. Parameters are ATOM rather
     // than DOUBLE: answers are not type-uniform (`(abs-math -5)` is `5`, `(sqrt-math 9)` is `3.0`),
     // and a non-numeric operand must reach the method to answer `(Error … (BadArgType 1 Number String))`.
@@ -139,40 +137,40 @@ private val EXTERNALS: List<Builtin> = buildList {
     for (op in listOf("union-atom", "intersection-atom", "subtraction-atom")) {
         add(Builtin(RuntimeNames.ATOM_SET_OPS, op, fn(ATOM, ATOM, ATOM), terms = setOf(0, 1)))
     }
-    add(Builtin(P, "car-atom", fn(ATOM, ATOM), terms = setOf(0)))
-    add(Builtin(P, "cdr-atom", fn(ATOM, ATOM), terms = setOf(0)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "car-atom", fn(ATOM, ATOM), terms = setOf(0)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "cdr-atom", fn(ATOM, ATOM), terms = setOf(0)))
     // `get-type`: the type(s) of its argument, or empty when ill-typed. Reads the `:` facts.
     // Fully inert: `(drop (Cons 1 Nil))` is type-checked as written, not evaluated.
-    add(Builtin(P, "get-type", fn(ATOM, ATOMS), inert = setOf(0), impure = true))
+    add(Builtin(RuntimeNames.TYPE_CHECKS, "get-type", fn(ATOM, ATOMS), inert = setOf(0), impure = true))
     // `for-each-in-atom`: apply a function to each element for its effect, answer `()`. Both inert:
     // the first is a data tuple, and the second is the NAME of a function, which must not be
     // reduced at the call site.
-    add(Builtin(P, "for-each-in-atom", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1), impure = true))
+    add(Builtin(RuntimeNames.ATOM_OPS, "for-each-in-atom", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1), impure = true))
     // `=alpha`: alpha-equivalence. Both inert: their variables are part of the comparison.
-    add(Builtin(P, "=alpha", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1)))
-    add(Builtin(P, "get-type-space", fn(ANY, ATOM, ATOMS), inert = setOf(1), impure = true))
+    add(Builtin(RuntimeNames.ATOM_OPS, "=alpha", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1)))
+    add(Builtin(RuntimeNames.TYPE_CHECKS, "get-type-space", fn(ANY, ATOM, ATOMS), inert = setOf(1), impure = true))
     // `get-doc` reads the `@doc`/`:` facts in `&self` and answers a `@doc-formal` structure (or
     // `Empty`); `help!` prints it.
-    add(Builtin(P, "get-doc", fn(ATOM, ATOM), terms = setOf(0), impure = true))
-    add(Builtin(P, "help!", fn(ATOM, ATOM), terms = setOf(0), impure = true))
+    add(Builtin(RuntimeNames.DOCS, "get-doc", fn(ATOM, ATOM), terms = setOf(0), impure = true))
+    add(Builtin(RuntimeNames.DOCS, "help!", fn(ATOM, ATOM), terms = setOf(0), impure = true))
     // `set-watermark!`: the per-run prologue emitted by FunctionRewriter.mkMain. Sets
     // JettaProgram.currentWatermark, so a run's type and doc queries see only facts declared above it.
-    add(Builtin(P, "set-watermark!", fn(ATOM, ATOM), impure = true))
+    add(Builtin(RuntimeNames.JETTA_PROGRAM, "set-watermark!", fn(ATOM, ATOM), impure = true))
     // `pragma!`: the reference's runtime mode flags. Both inert: `auto` / `bare-minimal` are bare
     // symbols, and a numeric value must arrive as the literal. See Pragmas for which settings act.
     add(Builtin(RuntimeNames.PRAGMAS, "pragma!", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1), impure = true))
     // `nop`: reduce the argument for its effect, answer `()`. The library defines `nop` at two
     // arities, and one name compiles to one function shaped by its first (nullary) clause, so this
     // builtin serves `(nop x)`. It can go once a name may carry clauses of several arities.
-    add(Builtin(P, "nop", fn(ANY, ATOM), impure = true))
+    add(Builtin(RuntimeNames.EVALUATION, "nop", fn(ANY, ATOM), impure = true))
     // Mutable state: `new-state` creates a cell, `bind!` names it via a token, `get-state` reads,
     // `change-state!` writes. Cells and tokens are ATOM (data, unreduced). `bind!`'s value is ANY
     // so `(bind! s (new-state x))` reduces the `new-state` first; so is `change-state!`'s, since
     // hyperon's signature `(-> (StateMonad $t) $t (StateMonad $t))` takes a value, not a meta-Atom.
-    add(Builtin(P, "new-state", fn(ATOM, ATOM), impure = true))
-    add(Builtin(P, "bind!", fn(ATOM, ANY, ATOM), impure = true))
-    add(Builtin(P, "get-state", fn(ATOM, ATOM), impure = true))
-    add(Builtin(P, "change-state!", fn(ATOM, ANY, ATOM), impure = true))
+    add(Builtin(RuntimeNames.STATES, "new-state", fn(ATOM, ATOM), impure = true))
+    add(Builtin(RuntimeNames.STATES, "bind!", fn(ATOM, ANY, ATOM), impure = true))
+    add(Builtin(RuntimeNames.STATES, "get-state", fn(ATOM, ATOM), impure = true))
+    add(Builtin(RuntimeNames.STATES, "change-state!", fn(ATOM, ANY, ATOM), impure = true))
     add(Builtin(RuntimeNames.CONVERT, "collapse", fn(ANY, ATOM), impure = true))
     // `msort`: sort a tuple (typically a `collapse` result) into a canonical order, so a
     // non-deterministic bag can be compared against a literal.
@@ -189,7 +187,7 @@ private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(RuntimeNames.JETTA_JIT, "metta", fn(ANY, ANY, ANY, ATOMS), impure = true))
     add(
         Builtin(
-            P, "matchEval", fn(ATOM, ATOM, ATOM, fn(ATOM, ATOMS), ATOMS), impure = true,
+            RuntimeNames.SPACES, "matchEval", fn(ATOM, ATOM, ATOM, fn(ATOM, ATOMS), ATOMS), impure = true,
             descriptor = "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/Expression;" +
                 "Lnet/singularity/jetta/compiler/frontend/ir/Atom;L${RuntimeNames.JETTA_FUNCTION};)Ljava/util/List;",
         )
@@ -197,43 +195,43 @@ private val EXTERNALS: List<Builtin> = buildList {
     // `letMatch`: the runtime of a pattern-`let` (`(let (List $t) VALUE BODY)`), emitted by
     // LetRewriter. The body is a lambda over the pattern's variables. The pattern is inert, or a
     // variable-headed pattern like `($head $tail)` would compile to a var-head dispatch call.
-    add(Builtin(P, "letMatch", fn(ATOM, ANY, THUNK, ATOMS), inert = setOf(0), impure = true))
+    add(Builtin(RuntimeNames.EVALUATION, "letMatch", fn(ATOM, ANY, THUNK, ATOMS), inert = setOf(0), impure = true))
     // `__force`: the value of a term a meta-typed parameter was handed unevaluated; emitted only by
-    // `FunctionRewriter.holdMetaParams`. Inert: the held term arrives as it is, and this evaluates
+    // `FunctionRewriter.forceHeldParams`. Inert: the held term arrives as it is, and this evaluates
     // it. Multivalued: each use answers ALL its results, so `(+ $x $x)` over `(superpose (1 2))`
     // is 2 3 3 4 in the reference.
-    add(Builtin(P, Predefined.FORCE, fn(ATOM, ATOMS), inert = setOf(0), impure = true))
+    add(Builtin(RuntimeNames.EVALUATION, Predefined.FORCE, fn(ATOM, ATOMS), inert = setOf(0), impure = true))
     // `__reduce`: a call to a head whose only rules are added to the space at run time; emitted
     // only by `FunctionRewriter`. The argument is the call as data, its arguments evaluated.
-    add(Builtin(P, Predefined.REDUCE, fn(ATOM, ATOMS), impure = true))
+    add(Builtin(RuntimeNames.EVALUATION, Predefined.REDUCE, fn(ATOM, ATOMS), impure = true))
     // `sealed`: rename every variable in the second argument except those listed in the first.
     // `atom-subst`: plain substitution, native because the reference definition relies on `chain`
     // binding the variable a value names, which the `chain`→`let` lowering cannot express. Both
     // operate on the terms as written, so every argument is inert.
-    add(Builtin(P, "sealed", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1)))
-    add(Builtin(P, "atom-subst", fn(ATOM, ATOM, ATOM, ATOM), inert = setOf(0, 1, 2)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "sealed", fn(ATOM, ATOM, ATOM), inert = setOf(0, 1)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "atom-subst", fn(ATOM, ATOM, ATOM, ATOM), inert = setOf(0, 1, 2)))
     // `context-space`: the space the current evaluation happens in, which the reference stdlib
     // threads into `metta` / `get-type-space` / `add-atom`. Answers a Symbol naming the space.
-    add(Builtin(P, "context-space", fn(ATOM), impure = true))
+    add(Builtin(RuntimeNames.SPACES, "context-space", fn(ATOM), impure = true))
     // `_minimal-foldl-atom`: the grounded fold under the reference `foldl-atom`. All inert: two
     // arguments are variables naming the slots of the operation template, so `(+ $a $b)` must
     // arrive as data. Multivalued: a step with several results forks the fold.
     add(
         Builtin(
-            P, "_minimal-foldl-atom", fn(ATOM, ATOM, ATOM, ATOM, ATOM, ATOM, ATOMS),
+            RuntimeNames.ATOM_OPS, "_minimal-foldl-atom", fn(ATOM, ATOM, ATOM, ATOM, ATOM, ATOM, ATOMS),
             inert = setOf(0, 1, 2, 3, 4, 5), impure = true,
         )
     )
     // `get-metatype`: Symbol / Variable / Expression / Grounded. Inert, so `(get-metatype (+ 1 2))`
     // is `Expression`, not the metatype of `3`.
-    add(Builtin(P, "get-metatype", fn(ATOM, ATOM), inert = setOf(0)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "get-metatype", fn(ATOM, ATOM), inert = setOf(0)))
     // `ifEqual` / `unifyMatch`: the runtimes of minimal MeTTa's `(if-equal $a $b $then $else)` and
     // `(unify $a $b $then $else)`, emitted by FunctionRewriter. The atoms are inert (hyperon
     // declares `unify` as `(-> Atom Atom Atom Atom %Undefined%)`; `ifEqual` compares them
     // structurally), and the branches are lambdas so the untaken one, often an `(Error …)`, is not
     // evaluated. `unifyMatch`'s first argument names the then-branch's parameters.
-    add(Builtin(P, "ifEqual", fn(ATOM, ATOM, THUNK, THUNK, ATOMS), inert = setOf(0, 1), impure = true))
-    add(Builtin(P, "unifyMatch", fn(ATOM, ATOM, ATOM, THUNK, THUNK, ATOMS), inert = setOf(0, 1, 2), impure = true))
+    add(Builtin(RuntimeNames.EVALUATION, "ifEqual", fn(ATOM, ATOM, THUNK, THUNK, ATOMS), inert = setOf(0, 1), impure = true))
+    add(Builtin(RuntimeNames.EVALUATION, "unifyMatch", fn(ATOM, ATOM, ATOM, THUNK, THUNK, ATOMS), inert = setOf(0, 1, 2), impure = true))
 }
 
 /** Names a function must not call to be memoized; see [Builtin.impure]. */

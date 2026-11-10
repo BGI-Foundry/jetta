@@ -112,7 +112,7 @@ class BadArgTypeTest : EmitterTestBase() {
     /**
      * D2.4 (increment 2): a structural `==` of two custom-typed operands whose declared `:` types
      * do not unify is an eval-time BadArgType. Since the types are `:` facts, this is a RUNTIME
-     * check (`JettaProgram.typeCheckError`): `SocratesIsHuman : (Human Socrates)` and
+     * check (`TypeChecks.typeCheckError`): `SocratesIsHuman : (Human Socrates)` and
      * `SamIsMortal : (Mortal Sam)` don't unify, so `$t` (bound to arg1's type) rejects arg2 →
      * `(BadArgType 2 (Human Socrates) (Mortal Sam))`.
      */

@@ -4,8 +4,6 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
-import net.singularity.jetta.compiler.frontend.ir.Special
-import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.isAnyQuoteHead
 import net.singularity.jetta.compiler.frontend.ir.bare
 

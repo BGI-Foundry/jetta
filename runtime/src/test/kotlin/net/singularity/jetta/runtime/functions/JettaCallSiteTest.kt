@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 
 class JettaCallSiteTest {
 
-    // An empty/unknown space name: JettaProgram.match auto-creates an empty space,
+    // An empty/unknown space name: Spaces.match auto-creates an empty space,
     // so no `(= …)` rule matches and dispatch returns the inert expression.
     private val emptySpace = "JettaCallSiteTest-empty"
 

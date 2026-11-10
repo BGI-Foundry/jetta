@@ -51,7 +51,7 @@ object Pragmas {
      */
     @JvmStatic
     fun `pragma!`(key: Atom, value: Atom): Atom {
-        val name = (JettaProgram.deref(key) as? Symbol)?.name
+        val name = (States.deref(key) as? Symbol)?.name
             ?: return error(key, value, "pragma! expects symbol atom as a key")
         if (name == MAX_STACK_DEPTH) {
             val depth = unsignedIntOrNull(value)

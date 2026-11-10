@@ -3,6 +3,12 @@ package net.singularity.jetta.compiler.backend
 internal object RuntimeNames {
     const val MATCHER = "net/singularity/jetta/runtime/Matcher"
     const val JETTA_PROGRAM = "net/singularity/jetta/runtime/JettaProgram"
+    const val SPACES = "net/singularity/jetta/runtime/Spaces"
+    const val STATES = "net/singularity/jetta/runtime/States"
+    const val ATOM_OPS = "net/singularity/jetta/runtime/AtomOps"
+    const val DOCS = "net/singularity/jetta/runtime/Docs"
+    const val TYPE_CHECKS = "net/singularity/jetta/runtime/TypeChecks"
+    const val EVALUATION = "net/singularity/jetta/runtime/Evaluation"
     const val JETTA_CALL_SITE = "net/singularity/jetta/runtime/functions/JettaCallSite"
     const val JETTA_FUNCTION = "net/singularity/jetta/runtime/functions/JettaFunction"
     const val RANDOM = "net/singularity/jetta/runtime/Random"

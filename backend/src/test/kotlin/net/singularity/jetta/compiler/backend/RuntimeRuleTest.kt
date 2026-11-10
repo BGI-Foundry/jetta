@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 
 /**
  * A rule that reaches the space only at run time, through `add-atom`, answers the calls to its
- * head (`FunctionRewriter.dynamicHeads` -> `JettaProgram.__reduce`) — the corpus's
+ * head (`FunctionRewriter.dynamicHeads` -> `Evaluation.__reduce`) — the corpus's
  * `spacefunction.metta` and `fibadd.metta`. Before, `(g 3 4)` after
  * `!(add-atom &self (= (g $x $y) (+ $x $y)))` compiled as the data `(g 3 4)`.
  *

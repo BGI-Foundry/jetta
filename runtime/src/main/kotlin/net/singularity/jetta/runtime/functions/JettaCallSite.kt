@@ -10,6 +10,7 @@ import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
 import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.JettaProgram
+import net.singularity.jetta.runtime.Spaces
 import net.singularity.jetta.runtime.Matcher
 import java.lang.invoke.CallSite
 import java.lang.invoke.ConstantCallSite
@@ -152,7 +153,7 @@ object JettaCallSite {
     /** The space's answer to `(= call $r)`: every rule body [call] unifies with, as [allRuleBodies]. */
     private fun ruleBodies(spaceName: String, call: Atom): List<Atom> {
         val r = Variable(REDUCE_VAR)
-        return JettaProgram.match(spaceName, Expression(listOf(Special(PATTERN_EQ), call, r)), r)
+        return Spaces.match(spaceName, Expression(listOf(Special(PATTERN_EQ), call, r)), r)
     }
 
     /** Install the bindings a [BoundAtom] rule body carries into the current frame; answer the body. */
@@ -255,7 +256,7 @@ object JettaCallSite {
         return when (opHeadName(atoms[0])) {
             // (match <space> <pattern> <template>) — run against the live space. Each result may
             // be a BoundAtom carrying its bindings.
-            SPECIAL_MATCH -> if (atoms.size == 4) JettaProgram.match(atoms[1], atoms[2], atoms[3]) else null
+            SPECIAL_MATCH -> if (atoms.size == 4) Spaces.match(atoms[1], atoms[2], atoms[3]) else null
             // (empty) — the empty result bag (hyperon's `empty` grounded function).
             SPECIAL_EMPTY -> if (atoms.size == 1) emptyList() else null
             // (if <cond> <then> <else>) — reduce the condition (executing any nested special
@@ -384,7 +385,7 @@ object JettaCallSite {
      * substituted `$r` of the first matching rule, or null if no rule applies.
      * Bindings carried on a [BoundAtom] result are installed into the current
      * [Matcher] frame so they propagate upward (the same convention
-     * `JettaProgram.matchEval` uses), then the raw atom is unwrapped.
+     * `Spaces.matchEval` uses), then the raw atom is unwrapped.
      */
     private fun reduceOnce(spaceName: String, expr: Expression): Atom? {
         if (isRuntimeOwnedHead(expr)) return null
@@ -526,7 +527,7 @@ object JettaCallSite {
 
     /**
      * The bag of a call whose head has no compiled definition, only rules that reach the space at
-     * run time (see `JettaProgram.__reduce`). The rules are asked by unification, as
+     * run time (see `Evaluation.__reduce`). The rules are asked by unification, as
      * [reduceOrInert] asks them, so a free variable in the call is bound per rule and each answer
      * keeps its branch's bindings — `(get-state (status (Goal $goal)))` over two `status` rules
      * binds `$goal` once per goal. Each rule body is then EVALUATED, which is what a rule answers.

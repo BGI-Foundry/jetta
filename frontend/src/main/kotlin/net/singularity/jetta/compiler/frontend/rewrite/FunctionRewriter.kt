@@ -80,7 +80,7 @@ class FunctionRewriter(
     /**
      * Heads whose `=` rules an `add-atom` stores or a `remove-atom` drops — at top level or inside a
      * function — so what they answer is decided by the space at run time, not by compiled code.
-     * A call to one is wrapped in `(__reduce …)` (see `JettaProgram.__reduce`), which asks the
+     * A call to one is wrapped in `(__reduce …)` (see `Evaluation.__reduce`), which asks the
      * space when the call runs. Heads defined by a builtin or a linked module are excluded.
      */
     private var dynamicHeads = emptySet<String>()
@@ -140,7 +140,7 @@ class FunctionRewriter(
      * unevaluated into the body, so it is reduced in a value position and left alone in a term
      * position: an inert parameter of the callee, a `quote`, or the result of an `Atom`-result
      * function (`(: q (-> Atom Atom)) (= (q $x) $x) !(q (+ 1 2))` answers `(+ 1 2)`). Here each
-     * VALUE occurrence of a held parameter becomes `(__force $x)` (see `JettaProgram.__force`),
+     * VALUE occurrence of a held parameter becomes `(__force $x)` (see `Evaluation.__force`),
      * other occurrences stay, and `Context` makes the parameter inert so the call site passes the term.
      *
      * Which parameters are held, per function:
