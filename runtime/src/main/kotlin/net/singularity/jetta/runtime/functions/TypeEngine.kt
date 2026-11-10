@@ -9,6 +9,7 @@ import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
 import net.singularity.jetta.compiler.frontend.ir.hasVariable
+import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.StateCell
 import java.util.concurrent.atomic.AtomicLong
 
@@ -278,7 +279,7 @@ object TypeEngine {
      * arguments all mean ill-typed (`null`).
      */
     fun inferType(atom: Atom, atoms: List<Atom>): Atom? {
-        val a = if (atom is BoundAtom) atom.atom else atom
+        val a = atom.bare()
         return when (a) {
             // A state atom is typed by what it currently holds: `(StateMonad PairAB)` for a cell
             // holding `(A B)` with `(: (A B) PairAB)` in scope.
@@ -336,7 +337,7 @@ object TypeEngine {
      * not a function is a tuple typed by its elements' types. An empty bag is ill-typed.
      */
     fun inferTypes(atom: Atom, atoms: List<Atom>): List<Atom> {
-        val a = if (atom is BoundAtom) atom.atom else atom
+        val a = atom.bare()
         return when (a) {
             is Grounded<*>, is Variable -> listOfNotNull(inferType(a, atoms))
             is Symbol, is Special -> {
@@ -403,7 +404,7 @@ object TypeEngine {
      * is a positional error.
      */
     fun checkApp(atom: Atom, atoms: List<Atom>): TypeError? {
-        val a = if (atom is BoundAtom) atom.atom else atom
+        val a = atom.bare()
         if (a !is Expression || a.atoms.isEmpty()) return null
         val head = a.atoms[0]
         val args = a.atoms.subList(1, a.atoms.size)

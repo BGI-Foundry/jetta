@@ -7,6 +7,7 @@ import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.isAnyQuoteHead
+import net.singularity.jetta.compiler.frontend.ir.bare
 
 /**
  * Runtime support for MeTTa's non-determinism primitives `superpose` and `collapse`
@@ -36,7 +37,7 @@ object Convert {
      */
     @JvmStatic
     fun superpose(tuple: Atom): List<Atom> =
-        when (val t = if (tuple is BoundAtom) tuple.atom else tuple) {
+        when (val t = tuple.bare()) {
             is Expression -> t.atoms
             else -> listOf(t)
         }
@@ -59,7 +60,7 @@ object Convert {
      */
     @JvmStatic
     fun __unquote(value: Any?): Atom {
-        val a = (if (value is BoundAtom) value.atom else value) as Atom
+        val a = value.bare() as Atom
         return if (a is Expression && a.atoms.size == 2 && a.atoms[0].isAnyQuoteHead()) a.atoms[1] else a
     }
 
@@ -76,7 +77,7 @@ object Convert {
         }
         val distinct = LinkedHashSet<Atom>()
         bag.forEach {
-            when (val x = if (it is BoundAtom) it.atom else it) {
+            when (val x = it.bare()) {
                 is Atom -> distinct.add(x)
                 else -> distinct.add(Grounded(x))
             }
@@ -95,7 +96,7 @@ object Convert {
     @JvmStatic
     fun collapse(value: Any?): Atom {
         // A scalar call's value may arrive unwrapped, e.g. a boxed `Integer` from an `Int` function.
-        fun unwrap(a: Any?): Atom = when (val x = if (a is BoundAtom) a.atom else a) {
+        fun unwrap(a: Any?): Atom = when (val x = a.bare()) {
             is Atom -> x
             else -> Grounded(x)
         }
@@ -119,7 +120,7 @@ object Convert {
             is List<*> -> value.firstOrNull()
             else -> value
         } ?: return Expression(emptyList())
-        return (if (first is BoundAtom) first.atom else first) as Atom
+        return first.bare() as Atom
     }
 
     /**
@@ -132,7 +133,7 @@ object Convert {
         val atom = when (value) {
             is BoundAtom -> value.atom
             is Atom -> value
-            is List<*> -> Expression(value.map { (if (it is BoundAtom) it.atom else it) as Atom })
+            is List<*> -> Expression(value.map { it.bare() as Atom })
             else -> return Expression(emptyList())
         }
         return when (atom) {

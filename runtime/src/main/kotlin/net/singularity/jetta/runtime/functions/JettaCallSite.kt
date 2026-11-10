@@ -8,6 +8,7 @@ import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.JettaProgram
 import net.singularity.jetta.runtime.Matcher
 import java.lang.invoke.CallSite
@@ -130,7 +131,7 @@ object JettaCallSite {
         // watermark, so a rule declared below the running `!`-form does not widen the branch.
         if (atom is Expression && atom.atoms.isNotEmpty()) {
             val bodies = allRuleBodies(spaceName, atom)
-            if (bodies.size > 1) return bodies.flatMap { reduceToBag(spaceName, unwrapBound(it), depth + 1) }
+            if (bodies.size > 1) return bodies.flatMap { reduceToBag(spaceName, it.bare(), depth + 1) }
         }
         val nf = reduceToFixedPoint(spaceName, atom)
         // `Empty` is the reference interpreter's marker for "no result", not a symbol that can be
@@ -138,7 +139,7 @@ object JettaCallSite {
         // bag.
         if (nf is Symbol && nf.name == EMPTY_RESULT) return emptyList()
         val bag = executeSpecialForm(spaceName, nf, depth) ?: return listOf(nf)
-        return bag.flatMap { reduceToBag(spaceName, unwrapBound(it), depth + 1) }
+        return bag.flatMap { reduceToBag(spaceName, it.bare(), depth + 1) }
     }
 
     /**
@@ -277,7 +278,7 @@ object JettaCallSite {
             SPECIAL_LET -> if (atoms.size == 4) {
                 reduceToBag(spaceName, atoms[2], depth + 1).mapNotNull { value ->
                     val s = HashMap<String, Atom>()
-                    if (TypeEngine.unify(atoms[1], unwrapBound(value), s)) {
+                    if (TypeEngine.unify(atoms[1], value.bare(), s)) {
                         TypeEngine.resolve(atoms[3], s)
                     } else null
                 }
@@ -285,9 +286,6 @@ object JettaCallSite {
             else -> null
         }
     }
-
-    /** Drop a [BoundAtom] wrapper. */
-    private fun unwrapBound(atom: Atom): Atom = if (atom is BoundAtom) atom.atom else atom
 
     /**
      * Reduce a match TEMPLATE that the space has already substituted the match's bindings into —
@@ -310,7 +308,7 @@ object JettaCallSite {
     fun reduceTemplateBag(spaceName: String, atom: Atom): List<Atom> = reduceTemplate(spaceName, atom, 0)
 
     private fun reduceTemplate(spaceName: String, atom: Atom, depth: Int): List<Atom> {
-        val inner = unwrapBound(atom)
+        val inner = atom.bare()
         if (depth >= MAX_TEMPLATE_DEPTH || inner !is Expression || inner.atoms.isEmpty()) {
             return listOf(inner)
         }
@@ -320,7 +318,7 @@ object JettaCallSite {
         // term would never terminate.
         if (opHeadName(head) == SPECIAL_IF && inner.atoms.size == 4) {
             return reduceTemplate(spaceName, inner.atoms[1], depth + 1).flatMap { cond ->
-                val branch = if (JettaProgram.isTruthy(unwrapBound(cond))) inner.atoms[2] else inner.atoms[3]
+                val branch = if (JettaProgram.isTruthy(cond.bare())) inner.atoms[2] else inner.atoms[3]
                 reduceTemplate(spaceName, branch, depth + 1)
             }
         }
@@ -348,7 +346,7 @@ object JettaCallSite {
             // A space rule answers its body, a new term to evaluate. It is walked again from depth
             // 0: the nesting budget bounds one term's shape, not recursion through rules.
             for (r in reduceBag(spaceName, expr)) {
-                val body = unwrapBound(r)
+                val body = r.bare()
                 if (body is Expression && body != expr) out.addAll(reduceTemplate(spaceName, body, 0))
                 else out.add(r)
             }
@@ -366,7 +364,7 @@ object JettaCallSite {
         val result = invokeLinked(expr, multivalued = false, builtins = true)
         // A grounded operator answers null for "not computable over these operands".
         if (result == null || result is List<*>) return null
-        return unwrapBound(toAtom(result))
+        return toAtom(result).bare()
     }
 
     /**
@@ -377,7 +375,7 @@ object JettaCallSite {
      */
     private fun invokeMultivaluedRegistry(expr: Expression): List<Atom>? {
         val list = invokeLinked(expr, multivalued = true, builtins = true) as? List<*> ?: return null
-        return list.map { unwrapBound(toAtom(it)) }
+        return list.map { toAtom(it).bare() }
     }
 
 
@@ -483,7 +481,7 @@ object JettaCallSite {
     }
 
     /** The name a dispatch head denotes — a Symbol's name or an operator Special's value. */
-    private fun opHeadName(head: Any?): String? = when (val h = if (head is BoundAtom) head.atom else head) {
+    private fun opHeadName(head: Any?): String? = when (val h = head.bare()) {
         is Symbol -> h.name
         is Special -> h.value
         else -> null
@@ -536,13 +534,13 @@ object JettaCallSite {
      */
     @JvmStatic
     fun reduceRuntimeRuleCall(spaceName: String, atom: Atom): List<Atom> {
-        val call = Matcher.resolveDeep(unwrapBound(atom))
+        val call = Matcher.resolveDeep(atom.bare())
         if (call !is Expression || call.atoms.isEmpty()) return listOf(call)
         val rules = ruleBodies(spaceName, call)
         if (rules.isEmpty()) return listOf(call)
         return rules.flatMap { rule ->
-            val values = reduceTemplate(spaceName, unwrapBound(rule), 0)
-            if (rule is BoundAtom) values.map { BoundAtom(unwrapBound(it), rule.bindings) } else values
+            val values = reduceTemplate(spaceName, rule.bare(), 0)
+            if (rule is BoundAtom) values.map { BoundAtom(it.bare(), rule.bindings) } else values
         }
     }
 

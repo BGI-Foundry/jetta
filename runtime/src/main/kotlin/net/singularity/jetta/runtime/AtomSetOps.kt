@@ -7,6 +7,7 @@ import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.bare
 
 /**
  * The reference stdlib's multiset operations over expressions: `unique-atom`, `union-atom`,
@@ -21,13 +22,12 @@ import net.singularity.jetta.compiler.frontend.ir.Variable
  */
 object AtomSetOps {
 
-    private fun unwrap(a: Atom): Atom = if (a is BoundAtom) a.atom else a
 
     /**
      * A structural key for multiset bookkeeping: `Variable` equality is identity-only, and a
      * `BoundAtom` wrapper compares unequal to the atom it carries.
      */
-    private fun key(a: Atom): Any? = when (val v = unwrap(a)) {
+    private fun key(a: Atom): Any? = when (val v = a.bare()) {
         is Expression -> v.atoms.map { key(it) }
         is Symbol -> "S:" + v.name
         is Special -> "P:" + v.value
@@ -43,7 +43,7 @@ object AtomSetOps {
             Grounded("Atom is not an ExpressionAtom"),
         )
 
-    private fun elementsOf(a: Atom): List<Atom>? = (unwrap(a) as? Expression)?.atoms
+    private fun elementsOf(a: Atom): List<Atom>? = (a.bare() as? Expression)?.atoms
 
     /** Duplicates removed, first occurrence kept, order preserved. */
     @JvmStatic

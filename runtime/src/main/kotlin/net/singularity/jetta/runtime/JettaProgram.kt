@@ -11,6 +11,7 @@ import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.functions.GroundedOps
 import net.singularity.jetta.runtime.functions.JettaCallSite
 import net.singularity.jetta.runtime.functions.JettaFunction
@@ -390,7 +391,7 @@ open class JettaProgram {
         @JvmStatic
         fun `import!`(space: Any?, module: Atom): Atom {
             val spaceName = resolveSpaceName(space)
-            val moduleName = when (val m = if (module is BoundAtom) module.atom else module) {
+            val moduleName = when (val m = module.bare()) {
                 is Symbol -> m.name
                 is Grounded<*> -> m.value.toString()
                 else -> m.toString()
@@ -429,7 +430,7 @@ open class JettaProgram {
         fun matchReduceDeep(space: Any?, src: Atom, dst: Atom): List<Atom> {
             val here = currentSpaceName ?: ""
             return match(space, src, dst).flatMap { result ->
-                JettaCallSite.reduceBag(here, if (result is BoundAtom) result.atom else result)
+                JettaCallSite.reduceBag(here, result.bare())
                     .map { reduceGrounded(it) }
             }
         }
@@ -447,7 +448,7 @@ open class JettaProgram {
         fun matchReduceTemplate(space: Any?, src: Atom, dst: Atom): List<Atom> {
             val here = currentSpaceName ?: ""
             return match(space, src, dst).flatMap { result ->
-                JettaCallSite.reduceTemplateBag(here, if (result is BoundAtom) result.atom else result)
+                JettaCallSite.reduceTemplateBag(here, result.bare())
             }
         }
 
@@ -458,10 +459,10 @@ open class JettaProgram {
          */
         @JvmStatic
         fun __force(atom: Atom): List<Atom> {
-            val term = if (atom is BoundAtom) atom.atom else atom
+            val term = atom.bare()
             if (term !is Expression) return listOf(term)
             return JettaCallSite.reduceTemplateBag(currentSpaceName ?: "", term).map { answer ->
-                val value = if (answer is BoundAtom) answer.atom else answer
+                val value = answer.bare()
                 // The same eval-time BadArgType check a compiled data constructor makes.
                 if (value is Expression) typeCheckInert(value) else value
             }
@@ -483,7 +484,7 @@ open class JettaProgram {
          * hyperon's "unreduced unless computable" rule.
          */
         private fun reduceGrounded(atom: Atom): Atom {
-            val inner = if (atom is BoundAtom) atom.atom else atom
+            val inner = atom.bare()
             if (inner !is Expression || inner.atoms.isEmpty()) return atom
             // Applicative order: reduce the arguments whatever the head is — hyperon answers
             // `(ln 4)` for `(ln (+ 2 2))`.
@@ -509,7 +510,7 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `is-var`(atom: Atom): Atom =
-            if ((if (atom is BoundAtom) atom.atom else atom) is Variable) Symbol("True") else Symbol("False")
+            if (atom.bare() is Variable) Symbol("True") else Symbol("False")
 
         /**
          * `car-atom` — the first element of a non-empty expression, e.g.
@@ -518,7 +519,7 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `car-atom`(atom: Atom): Atom {
-            val e = if (atom is BoundAtom) atom.atom else atom
+            val e = atom.bare()
             return if (e is Expression && e.atoms.isNotEmpty()) e.atoms[0]
             else Expression(Symbol("Error"), atom, Symbol("car-atom expects a non-empty expression"))
         }
@@ -529,7 +530,7 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `cdr-atom`(atom: Atom): Atom {
-            val e = if (atom is BoundAtom) atom.atom else atom
+            val e = atom.bare()
             return if (e is Expression && e.atoms.isNotEmpty()) Expression(atoms = e.atoms.drop(1))
             else Expression(Symbol("Error"), atom, Symbol("cdr-atom expects a non-empty expression"))
         }
@@ -541,7 +542,7 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `decons-atom`(atom: Atom): Atom {
-            val e = if (atom is BoundAtom) atom.atom else atom
+            val e = atom.bare()
             return if (e is Expression && e.atoms.isNotEmpty())
                 Expression(e.atoms[0], Expression(atoms = e.atoms.drop(1)))
             else Expression(Symbol("Error"), atom, Symbol("decons-atom expects a non-empty expression"))
@@ -553,8 +554,8 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `cons-atom`(head: Atom, tail: Atom): Atom {
-            val h = if (head is BoundAtom) head.atom else head
-            val t = if (tail is BoundAtom) tail.atom else tail
+            val h = head.bare()
+            val t = tail.bare()
             return if (t is Expression) Expression(atoms = listOf(h) + t.atoms)
             else Expression(Symbol("Error"), tail, Symbol("cons-atom expects an expression as its second argument"))
         }
@@ -611,7 +612,7 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `get-doc`(atom: Atom): Atom {
-            val subject = if (atom is BoundAtom) atom.atom else atom
+            val subject = atom.bare()
             val atoms = selfAtoms()
             val doc = atoms.firstOrNull {
                 isAnn(it, "doc") && (it as Expression).atoms.getOrNull(2) == subject
@@ -670,7 +671,7 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `help!`(atom: Atom): Atom {
-            val subject = if (atom is BoundAtom) atom.atom else atom
+            val subject = atom.bare()
             val doc = `get-doc`(subject)
             if (doc == EMPTY) {
                 kotlin.io.println("Atom $subject: %Undefined% No documentation")
@@ -720,9 +721,9 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `for-each-in-atom`(expr: Atom, func: Atom): Atom {
-            val items = (derefDeep(if (expr is BoundAtom) expr.atom else expr) as? Expression)?.atoms
+            val items = (derefDeep(expr.bare()) as? Expression)?.atoms
                 ?: return UNIT_ATOM
-            val head = if (func is BoundAtom) func.atom else func
+            val head = func.bare()
             for (item in items) {
                 net.singularity.jetta.runtime.functions.JettaJit.eval(
                     Expression(atoms = listOf(head, item))
@@ -739,8 +740,8 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `=alpha`(a: Atom, b: Atom): Atom {
-            val left = Matcher.resolveDeep(if (a is BoundAtom) a.atom else a)
-            val right = Matcher.resolveDeep(if (b is BoundAtom) b.atom else b)
+            val left = Matcher.resolveDeep(a.bare())
+            val right = Matcher.resolveDeep(b.bare())
             return Symbol(if (Assertions.alphaEquivalent(left, right)) "True" else "False")
         }
 
@@ -796,17 +797,17 @@ open class JettaProgram {
          */
         @JvmStatic
         fun letMatch(pattern: Atom, value: Any?, body: JettaFunction): List<Atom> {
-            val pat = if (pattern is BoundAtom) pattern.atom else pattern
+            val pat = pattern.bare()
             val vars = pat.variableNames().toList()
 
-            val results: List<Any?> = when (val v = if (value is BoundAtom) value.atom else value) {
+            val results: List<Any?> = when (val v = value.bare()) {
                 is List<*> -> v
                 null -> emptyList()
                 else -> listOf(v)
             }
             val out = ArrayList<Atom>()
             for (raw in results) {
-                val elem = (if (raw is BoundAtom) raw.atom else raw) as? Atom ?: continue
+                val elem = raw.bare() as? Atom ?: continue
                 val s = HashMap<String, Atom>()
                 if (!TypeEngine.unify(pat, elem, s)) continue
                 val args = Array<Any?>(vars.size) { i -> TypeEngine.resolve(Variable(vars[i]), s) }
@@ -841,11 +842,11 @@ open class JettaProgram {
             thenBranch: JettaFunction,
             elseBranch: JettaFunction,
         ): List<Atom> {
-            val left = if (a is BoundAtom) a.atom else a
-            val right = if (b is BoundAtom) b.atom else b
+            val left = a.bare()
+            val right = b.bare()
             val s = HashMap<String, Atom>()
             if (!TypeEngine.unify(left, right, s)) return branchResult(elseBranch.apply(emptyArray()))
-            val params = (if (names is BoundAtom) names.atom else names).let { n ->
+            val params = names.bare().let { n ->
                 (n as? Expression)?.atoms?.mapNotNull { (it as? Symbol)?.name } ?: emptyList()
             }
             val args = Array<Any?>(params.size) { i -> TypeEngine.resolve(Variable(params[i]), s) }
@@ -854,7 +855,7 @@ open class JettaProgram {
             // `(let (a b) $x $x)` over `$x = ($a b)`) is applied to the result, as the reference
             // does: that answers `(a b)`, not `($a b)`.
             if (s.keys.all { it in params }) return results
-            return results.map { if (it is Grounded<*>) it else TypeEngine.resolve(if (it is BoundAtom) it.atom else it, s) }
+            return results.map { if (it is Grounded<*>) it else TypeEngine.resolve(it.bare(), s) }
         }
 
         /** Counter for the fresh names [sealed] mints; global, so two seals never collide. */
@@ -868,7 +869,7 @@ open class JettaProgram {
         @JvmStatic
         fun sealed(ignore: Atom, atom: Atom): Atom {
             val keep = HashSet<String>()
-            (if (ignore is BoundAtom) ignore.atom else ignore).collectVariableNamesInto(keep)
+            ignore.bare().collectVariableNamesInto(keep)
             val renamed = HashMap<String, Variable>()
             fun go(a: Atom): Atom = when (a) {
                 is Variable ->
@@ -877,7 +878,7 @@ open class JettaProgram {
                 is Expression -> Expression(a.atoms.map { go(it) })
                 else -> a
             }
-            return go(if (atom is BoundAtom) atom.atom else atom)
+            return go(atom.bare())
         }
 
         /**
@@ -890,12 +891,12 @@ open class JettaProgram {
          */
         @JvmStatic
         fun `atom-subst`(value: Atom, variable: Atom, template: Atom): Atom {
-            val v = if (variable is BoundAtom) variable.atom else variable
+            val v = variable.bare()
             val name = (v as? Variable)?.name ?: return template
             return substituteVar(
-                if (template is BoundAtom) template.atom else template,
+                template.bare(),
                 name,
-                if (value is BoundAtom) value.atom else value,
+                value.bare(),
             )
         }
 
@@ -950,13 +951,12 @@ open class JettaProgram {
             op: Atom,
             @Suppress("UNUSED_PARAMETER") space: Atom,
         ): List<Atom> {
-            fun bare(x: Atom): Atom = if (x is BoundAtom) x.atom else x
-            val elements = (bare(list) as? Expression)?.atoms ?: return listOf(bare(init))
-            val aName = (bare(a) as? Variable)?.name ?: return listOf(bare(init))
-            val bName = (bare(b) as? Variable)?.name ?: return listOf(bare(init))
-            val template = bare(op)
+            val elements = (list.bare() as? Expression)?.atoms ?: return listOf(init.bare())
+            val aName = (a.bare() as? Variable)?.name ?: return listOf(init.bare())
+            val bName = (b.bare() as? Variable)?.name ?: return listOf(init.bare())
+            val template = op.bare()
 
-            var accumulators = listOf(bare(init))
+            var accumulators = listOf(init.bare())
             for (element in elements) {
                 accumulators = accumulators.flatMap { acc ->
                     val step = substituteVar(substituteVar(template, aName, acc), bName, element)
@@ -973,7 +973,7 @@ open class JettaProgram {
          * node for the surface expression `(-> A B)`, so it answers `Expression` too.
          */
         @JvmStatic
-        fun `get-metatype`(atom: Atom): Atom = when (if (atom is BoundAtom) atom.atom else atom) {
+        fun `get-metatype`(atom: Atom): Atom = when (atom.bare()) {
             is Variable -> Symbol("Variable")
             is Expression, is ArrowType -> Symbol("Expression")
             is Grounded<*> -> Symbol("Grounded")
@@ -990,8 +990,8 @@ open class JettaProgram {
          */
         @JvmStatic
         fun ifEqual(a: Atom, b: Atom, thenBranch: JettaFunction, elseBranch: JettaFunction): List<Atom> {
-            val left = Matcher.resolveDeep(if (a is BoundAtom) a.atom else a)
-            val right = Matcher.resolveDeep(if (b is BoundAtom) b.atom else b)
+            val left = Matcher.resolveDeep(a.bare())
+            val right = Matcher.resolveDeep(b.bare())
             val taken = if (left == right) thenBranch else elseBranch
             return branchResult(taken.apply(emptyArray()))
         }
@@ -1013,7 +1013,7 @@ open class JettaProgram {
          */
         @JvmStatic
         fun isTruthy(value: Any?): Boolean {
-            val v = if (value is BoundAtom) value.atom else value
+            val v = value.bare()
             return when (v) {
                 is Boolean -> v
                 is Symbol -> v.name == "True"
@@ -1044,7 +1044,7 @@ open class JettaProgram {
         @JvmStatic
         fun `bind!`(token: Atom, value: Any?): Atom {
             val name = (token as? Symbol)?.name ?: token.toString()
-            tokens[name] = (if (value is BoundAtom) value.atom else value) as Atom
+            tokens[name] = value.bare() as Atom
             return UNIT_ATOM
         }
 

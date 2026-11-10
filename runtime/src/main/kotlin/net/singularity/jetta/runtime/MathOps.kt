@@ -5,6 +5,7 @@ import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
+import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.functions.TypeEngine
 import kotlin.math.abs
 import kotlin.math.acos
@@ -38,9 +39,8 @@ object MathOps {
 
     // --- operand plumbing -----------------------------------------------------------------
 
-    private fun unwrap(a: Any?): Any? = if (a is BoundAtom) a.atom else a
 
-    private fun num(a: Any?): Number? = when (val v = unwrap(a)) {
+    private fun num(a: Any?): Number? = when (val v = a.bare()) {
         is Number -> v
         is Grounded<*> -> v.value as? Number
         else -> null
@@ -49,7 +49,7 @@ object MathOps {
     private fun bool(b: Boolean): Atom = Symbol(if (b) "True" else "False")
 
     /** The MeTTa type name of an operand, for the `BadArgType` actual position. */
-    private fun typeNameOf(a: Any?): Atom = when (val v = unwrap(a)) {
+    private fun typeNameOf(a: Any?): Atom = when (val v = a.bare()) {
         is Grounded<*> -> when (v.value) {
             is Int, is Long, is Double -> Symbol("Number")
             is String -> Symbol("String")
@@ -155,7 +155,7 @@ object MathOps {
     // --- min/max over an expression ---------------------------------------------------------
 
     private fun extremum(op: String, e: Atom, pick: (Double, Double) -> Double): Atom {
-        val expr = unwrap(e) as? Expression
+        val expr = e.bare() as? Expression
             ?: return badArg(op, 1, listOf(e))
         if (expr.atoms.isEmpty()) {
             return Expression(

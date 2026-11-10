@@ -4,6 +4,7 @@ import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
+import net.singularity.jetta.compiler.frontend.ir.bare
 
 /**
  * A top-level `!`-run answered an `(Error …)` term, which ends the program.
@@ -33,7 +34,7 @@ object Errors {
      */
     @JvmStatic
     fun isError(value: Any?): Boolean {
-        val atom = if (value is BoundAtom) value.atom else value
+        val atom = value.bare()
         return atom is Expression && atom.atoms.isNotEmpty() &&
             (atom.atoms.first() as? Symbol)?.name == ERROR
     }

@@ -4,6 +4,7 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
+import net.singularity.jetta.compiler.frontend.ir.bare
 
 /**
  * Grounded arithmetic/comparison/boolean operators as individual static methods, registered in
@@ -47,7 +48,7 @@ object GroundedOps {
 
     private fun truth(b: Boolean): Atom = Symbol(if (b) "True" else "False")
 
-    private fun bool(value: Any?): Boolean? = when (val v = if (value is BoundAtom) value.atom else value) {
+    private fun bool(value: Any?): Boolean? = when (val v = value.bare()) {
         is Boolean -> v
         is Grounded<*> -> v.value as? Boolean
         is Symbol -> when (v.name) { "True" -> true; "False" -> false; else -> null }
@@ -73,7 +74,7 @@ object GroundedOps {
 
     private fun isDouble(a: Number, b: Number): Boolean = a is Double || b is Double
 
-    private fun num(value: Any?): Number? = when (val v = if (value is BoundAtom) value.atom else value) {
+    private fun num(value: Any?): Number? = when (val v = value.bare()) {
         is Number -> v
         is Grounded<*> -> v.value as? Number
         else -> null
