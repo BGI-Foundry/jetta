@@ -75,10 +75,6 @@ class Context private constructor(
         return space
     }
 
-    private fun cleanUp() {
-        unresolvedElements.clear()
-    }
-
     fun clearMessages() {
         messageCollector.clear()
     }
@@ -139,7 +135,7 @@ class Context private constructor(
     fun addSystemFunction(resolvedSymbol: ResolvedSymbol) = symbols.addSystemFunction(resolvedSymbol)
 
     fun resolve(source: ParsedSource): ParsedSource {
-        cleanUp()
+        unresolvedElements.clear()
         return resolveRecursively(source)
     }
 
@@ -215,37 +211,25 @@ class Context private constructor(
             // 1. Lift ATOM parameters to a concrete type collected from the body
             //    (e.g. `$n` typed Int by a comparison or an arithmetic operand).
             val refinedParams = if (paramTypes.any { it == GroundedType.ATOM }) {
-                val inferredParamTypes = mutableMapOf<String, Atom>()
-                collectVariableTypes(func.body, inferredParamTypes)
+                val inferred = mutableMapOf<String, Atom>()
+                collectVariableTypes(func.body, inferred)
                 func.params.mapIndexed { index, param ->
-                    if (paramTypes[index] == GroundedType.ATOM) {
-                        val inferred = inferredParamTypes[param.name]
-                        if (inferred != null && inferred != GroundedType.ATOM) {
-                            param.type = inferred
-                            inferred
-                        } else {
-                            paramTypes[index]
-                        }
-                    } else {
-                        paramTypes[index]
-                    }
+                    val type = inferred[param.name]
+                    if (paramTypes[index] == GroundedType.ATOM && type != null && type != GroundedType.ATOM) {
+                        param.type = type
+                        type
+                    } else paramTypes[index]
                 }
-            } else {
-                paramTypes
-            }
+            } else paramTypes
 
             // 2. Lift an ATOM/ANY return type to the resolved body type (an untyped `fib`'s
             //    body is Int), so the descriptor matches the returned value. Only the dynamic
             //    top is refined, never toward a SeqType, so the fixpoint converges.
             val bodyType = inferReturnFromBody(func)
-            val refinedReturn = if ((currentReturn == GroundedType.ATOM || currentReturn == GroundedType.ANY) &&
-                bodyType != null && bodyType != GroundedType.ATOM && bodyType != GroundedType.ANY &&
-                bodyType !is SeqType
-            ) {
-                bodyType
-            } else {
-                currentReturn
-            }
+            val refinedReturn =
+                if (currentReturn.isDynamicTop() && bodyType != null && !bodyType.isDynamicTop() && bodyType !is SeqType) {
+                    bodyType
+                } else currentReturn
 
             val refinedTypes = refinedParams + refinedReturn
             if (refinedTypes != arrowType.types) {
@@ -348,50 +332,27 @@ class Context private constructor(
         }
     }
 
+    /**
+     * Give an untyped function the signature inferred for it so far. Done when every parameter
+     * has a type; otherwise only once the body's type is known, the missing parameters (e.g.
+     * ones used only inside quotes) defaulting to Atom.
+     */
     private fun updateFunction(owner: String, scope: Scope): Boolean {
         logger.debug { "Update: $scope" }
-        if (scope.functionDefinition.arrowType != null) return true
-
-        var isCompleted = true
-        val types = mutableListOf<Atom>()
-        scope.functionDefinition.params.forEach {
-            val type = scope.data[it.name]
-            if (type != null) {
-                types.add(type)
-            } else {
-                isCompleted = false
-            }
+        val func = scope.functionDefinition as FunctionDefinition
+        if (func.arrowType != null) return true
+        val paramTypes = func.params.map { scope.data[it.name] }
+        val allParamsTyped = paramTypes.all { it != null }
+        resolveAtom(func.body, scope)
+        val bodyType = func.body.type ?: inferBodyTypeFromMatch(func.body)
+            ?: if (allParamsTyped) null else inferBodyType(func.body)
+        if (bodyType != null) {
+            func.body.type = bodyType
+            func.arrowType = ArrowType(paramTypes.map { it ?: GroundedType.ATOM } + bodyType)
         }
-        if (isCompleted) {
-            val body = scope.functionDefinition.body
-            resolveAtom(body, scope)
-            val bodyType = body.type ?: inferBodyTypeFromMatch(body)
-            if (bodyType != null) {
-                body.type = bodyType
-                types.add(bodyType)
-                scope.functionDefinition.arrowType = ArrowType(types)
-            }
-            addResolvedFunction(owner, scope.functionDefinition as FunctionDefinition)
-        } else {
-            // Some params could not be inferred (e.g. they appear only inside quotes):
-            // default them to Atom.
-            val body = scope.functionDefinition.body
-            resolveAtom(body, scope)
-            val bodyType = body.type ?: inferBodyTypeFromMatch(body) ?: inferBodyType(body)
-            if (bodyType != null) {
-                body.type = bodyType
-                val fallbackTypes = mutableListOf<Atom>()
-                scope.functionDefinition.params.forEach {
-                    val type = scope.data[it.name]
-                    fallbackTypes.add(type ?: GroundedType.ATOM)
-                }
-                fallbackTypes.add(bodyType)
-                scope.functionDefinition.arrowType = ArrowType(fallbackTypes)
-                addResolvedFunction(owner, scope.functionDefinition as FunctionDefinition)
-                isCompleted = true
-            }
-        }
-        return isCompleted
+        val done = allParamsTyped || bodyType != null
+        if (done) addResolvedFunction(owner, func)
+        return done
     }
 
     private fun resolveSource(source: ParsedSource) {
@@ -490,11 +451,10 @@ class Context private constructor(
         symbols.definedFunctions[functionDefinition.name] = SymbolDef(owner, functionDefinition)
     }
 
-    private fun isAssignableFrom(left: Atom, right: Atom): Boolean {
-        // Atom and Any are the dynamic top: anything is assignable (primitives are boxed).
-        if (left == GroundedType.ANY || left == GroundedType.ATOM) return true
-        return left == right
-    }
+    /** Atom and Any are the dynamic top: anything is assignable to them (primitives are boxed). */
+    private fun Atom.isDynamicTop(): Boolean = this == GroundedType.ANY || this == GroundedType.ATOM
+
+    private fun isAssignableFrom(left: Atom, right: Atom): Boolean = left.isDynamicTop() || left == right
 
     /**
      * Within an inert data constructor, resolve reducible sub-calls (applicative order)
@@ -577,8 +537,7 @@ class Context private constructor(
                     // Those carry match bindings, typed `Atom`.
                     variable.type = atom.arrowType?.types?.getOrNull(index) ?: GroundedType.ATOM
                 }
-                val lambdaTypeInfo = createLambdaTypeInfo(scope, atom)
-                resolveAtom(atom.body, lambdaTypeInfo)
+                resolveAtom(atom.body, scope.join(atom))
             }
 
             is Symbol -> {
@@ -612,7 +571,7 @@ class Context private constructor(
                 // A function's name passed to an arrow-typed parameter eta-expands into
                 // `(\ params (f params))` below.
                 val declared = def.arrowType
-                if (suggestedType != null && declared != null && suggestedType != declared) {
+                if (declared != null && suggestedType != declared) {
                     messageCollector.add(IncompatibleTypesMessage(suggestedType, declared, atom.position))
                     return
                 }
@@ -629,7 +588,7 @@ class Context private constructor(
                     position = atom.position
                 )
                 resolveAtom(wrapper, scope, suggestedType)
-                replaceNode(atom, wrapper)
+                nodesToReplace[atom] = wrapper
             }
 
             is Match -> {
@@ -656,10 +615,6 @@ class Context private constructor(
         }
     }
 
-    private fun replaceNode(from: Atom, to: Atom) {
-        nodesToReplace[from] = to
-    }
-
     private fun applyPostResolveRewriters(source: ParsedSource): ParsedSource {
         val rewriter = CompositeRewriter()
         rewriter.add { ReplaceNodesRewriter(nodesToReplace) }
@@ -667,11 +622,8 @@ class Context private constructor(
         rewriter.add { LowerAssertExpressionsRewriter() }
         rewriter.add { QuotePureSymbolicBodiesRewriter() }
         rewriter.add { CanonicalFormRewriter(this) }
-        val res = rewriter.rewrite(source)
-        return res
+        return rewriter.rewrite(source)
     }
-
-    private fun createLambdaTypeInfo(parentScope: Scope, lambda: Lambda): Scope = parentScope.join(lambda)
 
 
     private fun resolveExpression(expression: Expression, scope: Scope) {
@@ -691,8 +643,7 @@ class Context private constructor(
         // A grounded operator applied to the wrong number of operands is data, as with the
         // arity guard on user functions below: leave it inert and resolve its contents.
         if (expression.isMisappliedSpecial()) {
-            expression.type = GroundedType.ATOM
-            expression.arguments().forEach { resolveAtom(it, scope) }
+            resolveAsData(expression, scope)
             return
         }
         when (val atom = expression.atoms[0]) {
@@ -705,8 +656,7 @@ class Context private constructor(
                     // Arity mismatch (user or system function) — `(S Z)` for 3-ary S, or a
                     // partial `(K $x)` — is inert data, not an invokable call. `resolved` stays
                     // null; runtime dispatch (JettaCallSite) may still reduce it via a space rule.
-                    expression.type = GroundedType.ATOM
-                    expression.arguments().forEach { resolveAtom(it, scope) }
+                    resolveAsData(expression, scope)
                 } else if (resolved != null) {
                     val arrowType = resolved.arrowType()
                     expression.arguments().mapIndexed { index, arg ->
@@ -723,16 +673,10 @@ class Context private constructor(
                     }
                     expression.resolved = resolved
                     expression.type = resolved.arrowType().types.last()
-                    // Capture match patterns for pre-building indices
+                    // `(match SPACE (quote PATTERN) …)`: the pattern gets a pre-built index.
                     if (atom.name == "match" && expression.arguments().size >= 2) {
-                        val quote = expression.arguments()[1]
-                        if (quote is Expression) {
-                            // (quote ...)
-                            val pattern = quote.arguments()[0]
-                            if (pattern is Expression) {
-                                matchPatterns.add(pattern)
-                            }
-                        }
+                        val pattern = (expression.arguments()[1] as? Expression)?.arguments()?.get(0)
+                        if (pattern is Expression) matchPatterns.add(pattern)
                     }
                 } else {
                     // A name not yet visible here (its module is imported further down) loses
@@ -751,8 +695,7 @@ class Context private constructor(
                                     scope.functionDefinition.body is Match) ||
                             scope.functionDefinition.params.any { it.type == GroundedType.ATOM }
                         ) {
-                            expression.type = GroundedType.ATOM
-                            expression.arguments().forEach { resolveAtom(it, scope) }
+                            resolveAsData(expression, scope)
                         } else {
                             // An unresolved head is data — in the reference a head with no `=`
                             // rule leaves the application inert. Reported only where JeTTa cannot
@@ -831,8 +774,8 @@ class Context private constructor(
                 }
 
                 Predefined.TIMES, Predefined.MINUS, Predefined.PLUS -> {
+                    resolveArguments(expression, scope)
                     val operands = expression.arguments()
-                    operands.forEach { resolveAtom(it, scope) }
                     if (hasGroundedArithmeticTypeError(operands) ||
                         hasUnreducibleArithmeticOperand(operands, scope)
                     ) {
@@ -845,39 +788,26 @@ class Context private constructor(
                 }
 
                 Predefined.DIVIDE -> {
-                    val (_, lhs, rhs) = expression.atoms
-                    resolveAtom(lhs, scope)
-                    resolveAtom(rhs, scope)
+                    resolveArguments(expression, scope)
                     expression.type = GroundedType.DOUBLE
                 }
 
                 Predefined.DIV, Predefined.MOD -> {
-                    val (_, lhs, rhs) = expression.atoms
-                    resolveAtom(lhs, scope)
-                    resolveAtom(rhs, scope)
-                    inferArithmeticOperandTypes(atom.value, listOf(lhs, rhs), scope)
+                    resolveArguments(expression, scope)
+                    inferArithmeticOperandTypes(atom.value, expression.arguments(), scope)
                     expression.type = GroundedType.INT
                 }
 
                 Predefined.RUN_SEQ -> {
-                    expression.arguments().forEach {
-                        resolveAtom(it, scope)
-                    }
+                    resolveArguments(expression, scope)
                     expression.type = expression.atoms.last().type
                     scope.functionDefinition.arrowType = expression.type?.let {
                         ArrowType(listOf(it))
                     }
                 }
 
-                Predefined.NOT -> {
-                    resolveAtom(expression.atoms[1], scope)
-                    expression.type = GroundedType.BOOLEAN
-                }
-
-                Predefined.AND, Predefined.OR, Predefined.XOR -> {
-                    val (_, lhs, rhs) = expression.atoms
-                    resolveAtom(lhs, scope)
-                    resolveAtom(rhs, scope)
+                Predefined.NOT, Predefined.AND, Predefined.OR, Predefined.XOR -> {
+                    resolveArguments(expression, scope)
                     expression.type = GroundedType.BOOLEAN
                 }
 
@@ -886,9 +816,8 @@ class Context private constructor(
                 }
 
                 Predefined.MAP_ -> {
+                    resolveArguments(expression, scope)
                     val lambda = expression.arguments()[0] as Lambda
-                    resolveAtom(lambda, scope)
-                    expression.arguments().drop(1).forEach { resolveAtom(it, scope) }
                     val bodyType = lambda.body.type ?: GroundedType.ATOM
                     // A lambda whose body is a Unit call — `(map? (\ _x (println _x)) (pick))` —
                     // must still return a reference for the `JettaFunction` SAM (codegen leaves
@@ -904,9 +833,8 @@ class Context private constructor(
                 }
 
                 Predefined.FLAT_MAP_ -> {
+                    resolveArguments(expression, scope)
                     val lambda = expression.arguments()[0] as Lambda
-                    resolveAtom(lambda, scope)
-                    expression.arguments().drop(1).forEach { resolveAtom(it, scope) }
                     val bodyType = lambda.body.type ?: GroundedType.ATOM
                     // flat-map? flattens: a lambda returning List<B> gives List<B>, not
                     // List<List<B>>. A non-Seq body (degenerate) gets one Seq layer.
@@ -926,8 +854,7 @@ class Context private constructor(
                 Predefined.ARROW -> {
                     // Specials used as data heads — curried `(= ((K $x) $y) …)`, meta-rule
                     // `(= (= $x $x) T)`, `(: (A B) …)`, `(@ …)`, a type form as a value.
-                    expression.type = GroundedType.ATOM
-                    expression.atoms.drop(1).forEach { resolveAtom(it, scope) }
+                    resolveAsData(expression, scope)
                 }
 
                 else -> TODO("atom=$atom")
@@ -935,17 +862,15 @@ class Context private constructor(
 
             is Variable -> {
                 resolveAtom(atom, scope)
-                expression.arguments().forEach {
-                    resolveAtom(it, scope)
-                }
+                resolveArguments(expression, scope)
             }
 
             is Lambda -> {
                 // Inline lambda application `((\ ($x …) body) arg …)`, a desugared `let`:
                 // argument types flow onto the parameters, then the body is resolved; the
                 // application has the body's type (possibly a SeqType).
+                resolveArguments(expression, scope)
                 val args = expression.arguments()
-                args.forEach { resolveAtom(it, scope) }
                 if (atom.params.size == args.size) {
                     val paramTypes = atom.params.mapIndexed { index, param ->
                         param.type ?: args[index].type?.let { argType ->
@@ -979,6 +904,15 @@ class Context private constructor(
 
             else -> TODO("atom=$atom")
         }
+    }
+
+    private fun resolveArguments(expression: Expression, scope: Scope) =
+        expression.arguments().forEach { resolveAtom(it, scope) }
+
+    /** An application left inert: typed Atom, its arguments still resolved. */
+    private fun resolveAsData(expression: Expression, scope: Scope) {
+        expression.type = GroundedType.ATOM
+        resolveArguments(expression, scope)
     }
 
     private fun resolveList(expression: Expression, scope: Scope): Atom {

@@ -20,22 +20,16 @@ class CanonicalFormRewriter(
     private val functions = mutableListOf<FunctionDefinition>()
 
     override fun rewrite(source: ParsedSource): ParsedSource {
+        source.code.forEach { functions.add(it as FunctionDefinition) }
         val result = mutableListOf<Atom>()
-        source.code.map { functions.add(it as FunctionDefinition) }
+        // Indexed: a lifted `if` appends its function to [functions] while this loop runs.
         var i = 0
         while (i < functions.size) {
-            val def = functions[i]
-            val expression = def.copy(body = rewriteFunction(source.getJvmClassName(), def), position = def.position)
-            result.add(expression)
-            i++
+            val def = functions[i++]
+            result.add(def.copy(body = rewriteFunction(source.getJvmClassName(), def), position = def.position))
         }
-
-        // clean up
-        multivaluedCalls.clear()
-        multivaluedCallsInverse.clear()
-        multivaluedAtoms.clear()
+        clearRegistrations()
         functions.clear()
-
         return ParsedSource(source.filename, result)
     }
 
@@ -48,9 +42,7 @@ class CanonicalFormRewriter(
                             val newBody = extractIfStatementsIfNeeded(owner, branch.body, root = true)
                             collectNonDeterministicAtomsRecursively(newBody, functionDefinition, newBody.id)
                             val rewritten = rewriteAtom(newBody)
-                                    multivaluedCalls.clear()
-                            multivaluedCallsInverse.clear()
-                            multivaluedAtoms.clear()
+                            clearRegistrations()
                             MatchBranch(branch.cond, rewritten, branch.destructuredBindings, branch.sourceOrdinal)
                         },
                         returnType = body.returnType,
@@ -68,66 +60,49 @@ class CanonicalFormRewriter(
             }
         } else functionDefinition.body
 
+    /**
+     * Lift every multivalued `if` below the root of [atom] into a function `__fN` of the
+     * variables it uses, and call that instead.
+     */
     private fun extractIfStatementsIfNeeded(owner: String, atom: Atom, root: Boolean): Atom {
-        when (atom) {
-            is Expression -> {
-                if (atom.atoms.isEmpty()) {
-                    return atom
-                }
-                if (!root && atom.isIfForm() && atom.checkIsNonDeterministicRecursively()) {
-                    val functionName = mkFunctionName(functionCount++)
-                    val (params, arrowType) = extractVariables(atom)
-                    val def = FunctionDefinition(
-                        functionName,
-                        params,
-                        arrowType,
-                        atom,
-                        annotations = mutableListOf(PredefinedAtoms.MULTIVALUED),
-                    )
-                    functions.add(def)
-                    context.resolveFunctionDefinition(owner, def)
-                    val result = Expression(Symbol(functionName), *params.toTypedArray(), position = atom.position)
-                    result.resolved = context.resolve(functionName)
-                    // return function call
-                    return result
-                } else {
-                    return Expression(
-                        atoms = atom.atoms.map { extractIfStatementsIfNeeded(owner, it, false) },
-                        type = atom.type,
-                        id = atom.id,
-                        resolved = atom.resolved,
-                        position = atom.position
-                    )
-                }
-            }
-
-            else -> return atom
+        if (atom !is Expression || atom.atoms.isEmpty()) return atom
+        if (root || !atom.isIfForm() || !atom.checkIsNonDeterministicRecursively()) {
+            return Expression(
+                atoms = atom.atoms.map { extractIfStatementsIfNeeded(owner, it, false) },
+                type = atom.type,
+                id = atom.id,
+                resolved = atom.resolved,
+                position = atom.position
+            )
         }
+        val functionName = "__f${functionCount++}"
+        val params = variablesOf(atom)
+        // A captured variable, or the lifted `if` itself, may have no inferred type; it is then
+        // `Atom`, the dynamic top type, passed as a reference.
+        val arrowType = ArrowType(params.map { it.type ?: GroundedType.ATOM } + (atom.type ?: GroundedType.ATOM))
+        val def = FunctionDefinition(
+            functionName, params, arrowType, atom, annotations = mutableListOf(PredefinedAtoms.MULTIVALUED),
+        )
+        functions.add(def)
+        context.resolveFunctionDefinition(owner, def)
+        val call = Expression(Symbol(functionName), *params.toTypedArray(), position = atom.position)
+        call.resolved = context.resolve(functionName)
+        return call
     }
 
-    private fun extractVariables(atom: Atom): Pair<List<Variable>, ArrowType> {
-        fun extractVariablesRecursively(atom: Atom, variables: MutableMap<String, Variable>) {
-            when (atom) {
-                is Variable -> {
-                    variables[atom.name] = atom
-                }
-
-                is Expression -> atom.atoms.forEach { extractVariablesRecursively(it, variables) }
+    /** The variables of [atom] by name, in first-occurrence order; the last occurrence's node wins. */
+    private fun variablesOf(atom: Atom): List<Variable> {
+        val variables = mutableMapOf<String, Variable>()
+        fun walk(a: Atom) {
+            when (a) {
+                is Variable -> variables[a.name] = a
+                is Expression -> a.atoms.forEach(::walk)
                 else -> {}
             }
         }
-
-        val variables = mutableMapOf<String, Variable>()
-        extractVariablesRecursively(atom, variables)
-        val variablesList = variables.values.toList()
-        // A captured variable, or the lifted `if` itself, may have no inferred type; it is then
-        // `Atom`, the dynamic top type, passed as a reference.
-        return variablesList to ArrowType(
-            variablesList.map { it.type ?: GroundedType.ATOM } + (atom.type ?: GroundedType.ATOM)
-        )
+        walk(atom)
+        return variables.values.toList()
     }
-
-    private fun mkFunctionName(i: Int): String = "__f$i"
 
     private fun Atom.isIf(): Boolean = (this is Special && this.value == Predefined.IF)
 
@@ -213,21 +188,9 @@ class CanonicalFormRewriter(
             op: Atom = PredefinedAtoms.MAP_
         ): Atom {
             if (replacement.isEmpty()) return expression
-            val funcName = (replacement[0].second.atoms[0] as Symbol).name
-            return createMaps(
-                replacement.drop(1), Expression(
-                    op,
-                    Lambda(
-                        listOf(mkVariable(replacement[0].first, expression.position)),
-                        getArrayTypeForFunc(op, funcName),
-                        expression,
-                        position = expression.position
-                    ),
-                    rewriteLambdaArguments(replacement[0].second),
-                    position = expression.position
-                ),
-                op = PredefinedAtoms.FLAT_MAP_
-            )
+            val (v, call) = replacement[0]
+            val lifted = lift(op, v, callLambdaType(op, call), expression, rewriteLambdaArguments(call), expression.position)
+            return createMaps(replacement.drop(1), lifted, op = PredefinedAtoms.FLAT_MAP_)
         }
         if (!expression.isNonDeterministic()) return expression
 
@@ -296,17 +259,7 @@ class CanonicalFormRewriter(
             // Every wrap but the innermost flat-maps, giving a cartesian product:
             // `flat-map?(\$b. map?(\$a. (min $a $b), A), B)`.
             val op = if (idx == 0 && !bodyCallsMultivalued) PredefinedAtoms.MAP_ else PredefinedAtoms.FLAT_MAP_
-            inner = Expression(
-                op,
-                Lambda(
-                    listOf(mkVariable(v, expression.position)),
-                    liftLambdaType(op, type),
-                    inner,
-                    position = expression.position
-                ),
-                source,
-                position = expression.position
-            )
+            inner = lift(op, v, liftLambdaType(op, type), inner, source, expression.position)
         }
         var result: Atom = inner
         // A self-registered call with nested lifts is the substituted body; drop its own
@@ -324,6 +277,10 @@ class CanonicalFormRewriter(
         }
         return result
     }
+
+    /** `(OP (\ $__varV BODY) SOURCE)`: [body] applied to each element of [source]'s bag. */
+    private fun lift(op: Atom, v: Int, lambdaType: ArrowType?, body: Atom, source: Atom, position: SourcePosition?): Expression =
+        Expression(op, Lambda(listOf(mkVariable(v, position)), lambdaType, body, position = position), source, position = position)
 
     // Lambda type for a lift: it takes one element of the bag and returns a bag (FLAT_MAP_) or
     // one element (MAP_). Provisional — re-resolution re-types the lambda from its body.
@@ -365,7 +322,7 @@ class CanonicalFormRewriter(
 
         val replacement = multivaluedCallsInverse[expression.id]
         if (replacement != null) {
-            val funcName = (replacement[0].second.atoms[0] as Symbol).name
+            val (v, call) = replacement[0]
             val op = if (
                 expression.atoms[2].isNonDeterministic() ||
                 expression.atoms[3].isNonDeterministic()
@@ -380,16 +337,7 @@ class CanonicalFormRewriter(
                 type = expression.type,
                 id = expression.id
             )
-            return Expression(
-                op,
-                Lambda(
-                    listOf(mkVariable(replacement[0].first, expression.position)),
-                    getArrayTypeForFunc(op, funcName),
-                    newExpression,
-                    position = expression.position
-                ),
-                replacement[0].second
-            )
+            return lift(op, v, callLambdaType(op, call), newExpression, call, expression.position)
         }
 
         // A heterogeneous `if` with no lift of its own: one arm scalar, the other a List —
@@ -457,11 +405,7 @@ class CanonicalFormRewriter(
                         if (userMultivalued || systemMultivalued) {
                             // With multivalued sub-calls in its arguments this call is not
                             // registered at the parent scope; the children are scoped to it.
-                            val hasMultivaluedArgs = atom.atoms.drop(1).any { arg ->
-                                arg is Expression && arg.atoms.isNotEmpty() &&
-                                        arg.atoms[0] is Symbol &&
-                                        isMultivaluedHead((arg.atoms[0] as Symbol).name, arg.atoms.size - 1)
-                            }
+                            val hasMultivaluedArgs = atom.atoms.drop(1).any(::isMultivaluedCall)
                             // A direct barrier argument is handed over whole, not lifted.
                             if (!hasMultivaluedArgs && !barrierArg) {
                                 val scopeId = reducedScopeId ?: getScopeId(atom)
@@ -470,12 +414,7 @@ class CanonicalFormRewriter(
                                 // System multivalued calls are lifted only in argument position;
                                 // at the tail they return their bag directly, with no identity
                                 // `(map? (\ ($v) $v) call)`.
-                                if (userMultivalued || scopeId != atom.id) {
-                                    multivaluedCalls[atom.id] = variableCount
-                                    multivaluedCallsInverse.getOrPut(scopeId) { mutableListOf() }
-                                        .add(variableCount to atom)
-                                    variableCount++
-                                }
+                                if (userMultivalued || scopeId != atom.id) register(atom, scopeId)
                                 // Non-deterministic whether or not it was lifted: an enclosing
                                 // `if` must homogenize, e.g. `(if … (quote …) (empty))`.
                                 isMultivalued = true
@@ -503,10 +442,7 @@ class CanonicalFormRewriter(
                             if (arg is Expression && arg.headName() == "match") {
                                 val scopeId = reducedScopeId ?: getScopeId(arg)
                                 if (scopeId != arg.id) {
-                                    multivaluedCalls[arg.id] = variableCount
-                                    multivaluedCallsInverse.getOrPut(scopeId) { mutableListOf() }
-                                        .add(variableCount to arg)
-                                    variableCount++
+                                    register(arg, scopeId)
                                     multivaluedAtoms.add(arg.id)
                                     isMultivalued = true
                                 }
@@ -518,21 +454,11 @@ class CanonicalFormRewriter(
                 }
 
                 if (atom.isIfForm()) {
-                    isMultivalued = isMultivalued or collectNonDeterministicAtomsRecursively(
-                        atom.atoms[1],
-                        functionDefinition,
-                        atom.id
-                    )
-                    isMultivalued = isMultivalued or collectNonDeterministicAtomsRecursively(
-                        atom.atoms[2],
-                        functionDefinition,
-                        atom.atoms[2].id
-                    )
-                    isMultivalued = isMultivalued or collectNonDeterministicAtomsRecursively(
-                        atom.atoms[3],
-                        functionDefinition,
-                        atom.atoms[3].id
-                    )
+                    // The condition's lifts wrap the whole `if`; each arm is its own scope.
+                    val (_, cond, thenArm, elseArm) = atom.atoms
+                    isMultivalued = isMultivalued or collectNonDeterministicAtomsRecursively(cond, functionDefinition, atom.id)
+                    isMultivalued = isMultivalued or collectNonDeterministicAtomsRecursively(thenArm, functionDefinition, thenArm.id)
+                    isMultivalued = isMultivalued or collectNonDeterministicAtomsRecursively(elseArm, functionDefinition, elseArm.id)
                 } else {
                     // A function call scopes its multivalued children to itself, so the
                     // flat-map chain wraps the call.
@@ -542,13 +468,8 @@ class CanonicalFormRewriter(
                     // variable they bind (`$z`) is in scope for the enclosing call
                     // (`(ift … (stop $z))`). A compound that is a barrier argument stays
                     // self-contained, matching rewriteExpression.
-                    val isMvCompound = !barrierArg && headName != null &&
-                            isMultivaluedHead(headName, atom.atoms.size - 1) &&
-                            atom.atoms.drop(1).any { arg ->
-                                arg is Expression && arg.atoms.isNotEmpty() &&
-                                        arg.atoms[0] is Symbol &&
-                                        isMultivaluedHead((arg.atoms[0] as Symbol).name, arg.atoms.size - 1)
-                            }
+                    val isMvCompound = !barrierArg && isMultivaluedCall(atom) &&
+                            atom.atoms.drop(1).any(::isMultivaluedCall)
                     val childScope = if (isMvCompound) {
                         reducedScopeId
                     } else if (barrierArg) {
@@ -559,7 +480,7 @@ class CanonicalFormRewriter(
                         atom.id
                     } else reducedScopeId
 
-                    val childIsBarrierArg = atom.headName() in Predefined.BARRIER_FUNCTIONS
+                    val childIsBarrierArg = headName in Predefined.BARRIER_FUNCTIONS
 
                     // An inert-ATOM argument (`get-type`) stays raw in rewriteExpression, so
                     // nothing inside it may register a lift.
@@ -589,6 +510,25 @@ class CanonicalFormRewriter(
         }
         if (isMultivalued) multivaluedAtoms.add(atom.id)
         return isMultivalued
+    }
+
+    /** Lift variable `$__varN` for [call], whose result bag is iterated at the scope [scopeId]. */
+    private fun register(call: Expression, scopeId: Int) {
+        multivaluedCalls[call.id] = variableCount
+        multivaluedCallsInverse.getOrPut(scopeId) { mutableListOf() }.add(variableCount to call)
+        variableCount++
+    }
+
+    private fun clearRegistrations() {
+        multivaluedCalls.clear()
+        multivaluedCallsInverse.clear()
+        multivaluedAtoms.clear()
+    }
+
+    /** A Symbol-headed application of a multivalued function at its own arity; see [isMultivaluedHead]. */
+    private fun isMultivaluedCall(atom: Atom): Boolean {
+        val head = (atom as? Expression)?.atoms?.firstOrNull() as? Symbol ?: return false
+        return isMultivaluedHead(head.name, atom.atoms.size - 1)
     }
 
     private fun isScalarBarrierCall(atom: Expression): Boolean {
@@ -623,7 +563,7 @@ class CanonicalFormRewriter(
     private fun yieldsBag(atom: Atom): Boolean {
         if (atom !is Expression || atom.atoms.isEmpty()) return false
         return when (val h = atom.atoms[0]) {
-            is Symbol -> isMultivaluedHead(h.name, atom.atoms.size - 1)
+            is Symbol -> isMultivaluedCall(atom)
             is Lambda ->
                 h.body.isNonDeterministic() || h.returnType is SeqType ||
                     h.body.type is SeqType || yieldsBag(h.body)
@@ -660,17 +600,12 @@ class CanonicalFormRewriter(
     private fun userDefinition(name: String): SymbolDef? =
         context.definedFunctions[name]?.takeUnless { it.shadowedByRuntime }
 
-    private fun getArrayTypeForFunc(op: Atom, name: String): ArrowType? =
-        (userDefinition(name)?.arrowType?.types
-            ?: context.resolve(name)?.arrowType?.types)?.let { types ->
-            val returnType = types.last()
-            // The lambda receives individual elements of a multivalued result.
-            val elementType = if (returnType is SeqType) returnType.elementType else returnType
-            ArrowType(
-                elementType,
-                if (op == PredefinedAtoms.FLAT_MAP_) SeqType(elementType) else elementType
-            )
-        }
+    /** [liftLambdaType] over the declared result of [call]'s head; null when it has no signature. */
+    private fun callLambdaType(op: Atom, call: Expression): ArrowType? {
+        val name = (call.atoms[0] as Symbol).name
+        val types = userDefinition(name)?.arrowType?.types ?: context.resolve(name)?.arrowType?.types
+        return types?.let { liftLambdaType(op, it.last()) }
+    }
 
     private fun mkVariable(i: Int, position: SourcePosition?): Variable =
         Variable("__var$i", position = position)
