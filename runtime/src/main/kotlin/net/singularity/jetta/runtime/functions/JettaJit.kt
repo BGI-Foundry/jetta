@@ -65,6 +65,7 @@ object JettaJit {
         val atom = code as? Atom ?: return normalize(code)
         // Anything that is not a runnable program is handed back as it stands.
         if (!isRunnableProgram(atom)) return listOf(atom)
+        if (ResidualStats.enabled) ResidualStats.hit("eval", atom)
         val env = JitEnvRegistry.current()
         // The structural cache is sound only for the env-less (system-only) path: with an env
         // the result depends on which program is running and on its current rule set, so

@@ -46,10 +46,14 @@ object JettaCallSite {
 
     @JvmStatic
     fun dispatch(spaceName: String, head: Any?, args: Array<Any?>): Any? {
-        if (head is JettaFunction) return head.apply(args)
+        if (head is JettaFunction) {
+            if (ResidualStats.enabled) ResidualStats.hit("dispatch", head, args.size)
+            return head.apply(args)
+        }
         // A variable head arrives unresolved (`($x arg…)` with `$x` bound by an enclosing branch).
         // Resolve it first: left free, `($x arg…)` would unify as a pattern against every `=` rule.
         val resolvedHead = if (head is Atom) Matcher.resolveBinding(head) else head
+        if (ResidualStats.enabled) ResidualStats.hit("dispatch", resolvedHead, args.size)
         // A head naming a compiled function or a grounded operator (`+`, possibly carried as data
         // and applied through a variable) of matching arity is linked through the registry loaded
         // from `.jctx`. Arity mismatch (currying) falls through, and so does a grounded op that
@@ -87,7 +91,10 @@ object JettaCallSite {
      * (a rule installed by `add-atom`). A term with no applicable rule is returned unchanged.
      */
     @JvmStatic
-    fun reduce(spaceName: String, atom: Atom): Atom = reduceToFixedPoint(spaceName, atom)
+    fun reduce(spaceName: String, atom: Atom): Atom {
+        if (ResidualStats.enabled) ResidualStats.hit("reduce", atom)
+        return reduceToFixedPoint(spaceName, atom)
+    }
 
     /**
      * Evaluate [atom] with the full reducer [dispatch] uses (rules, special forms, multi-rule
@@ -152,6 +159,7 @@ object JettaCallSite {
 
     /** The space's answer to `(= call $r)`: every rule body [call] unifies with, as [allRuleBodies]. */
     private fun ruleBodies(spaceName: String, call: Atom): List<Atom> {
+        if (ResidualStats.enabled) ResidualStats.hit("  rule-query", call)
         val r = Variable(REDUCE_VAR)
         return Spaces.match(spaceName, Expression(listOf(Special(PATTERN_EQ), call, r)), r)
     }
@@ -192,6 +200,7 @@ object JettaCallSite {
     fun reduceRelationalIfFree(spaceName: String, name: String, args: Array<Any?>): List<Atom>? {
         val hasFreeVar = args.any { it is Atom && Matcher.resolveBinding(it) is Variable }
         if (!hasFreeVar) return null
+        if (ResidualStats.enabled) ResidualStats.hit("reduceRelationalIfFree", Symbol(name), args.size)
         val atoms = ArrayList<Atom>(args.size + 1)
         atoms.add(Symbol(name))
         args.forEach { atoms.add(Matcher.resolveDeep(toAtom(it))) }
@@ -518,6 +527,7 @@ object JettaCallSite {
      */
     @JvmStatic
     fun reduceOrInert(spaceName: String, name: String, args: Array<Any?>): List<Atom> {
+        if (ResidualStats.enabled) ResidualStats.hit("reduceOrInert", Symbol(name), args.size)
         val atoms = ArrayList<Atom>(args.size + 1)
         atoms.add(Symbol(name))
         args.forEach { atoms.add(Matcher.resolveDeep(toAtom(it))) }
@@ -535,6 +545,7 @@ object JettaCallSite {
      */
     @JvmStatic
     fun reduceRuntimeRuleCall(spaceName: String, atom: Atom): List<Atom> {
+        if (ResidualStats.enabled) ResidualStats.hit("__reduce", atom)
         val call = Matcher.resolveDeep(atom.bare())
         if (call !is Expression || call.atoms.isEmpty()) return listOf(call)
         val rules = ruleBodies(spaceName, call)

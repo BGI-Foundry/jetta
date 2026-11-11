@@ -11,6 +11,7 @@ import net.singularity.jetta.compiler.frontend.ir.operatorName
 import net.singularity.jetta.runtime.JettaProgram.UNIT_ATOM
 import net.singularity.jetta.runtime.functions.GroundedOps
 import net.singularity.jetta.runtime.functions.JettaCallSite
+import net.singularity.jetta.runtime.functions.ResidualStats
 import net.singularity.jetta.runtime.functions.JettaFunction
 import net.singularity.jetta.runtime.space.Space
 import net.singularity.jetta.runtime.space.SpaceId
@@ -156,8 +157,10 @@ object Spaces {
      * rewriter routes such templates here instead of to plain `match`.
      */
     @JvmStatic
-    fun matchReduce(space: Any?, src: Atom, dst: Atom): List<Atom> =
-        match(space, src, dst).map { reduceGrounded(it) }
+    fun matchReduce(space: Any?, src: Atom, dst: Atom): List<Atom> {
+        if (ResidualStats.enabled) ResidualStats.hit("matchReduce", dst)
+        return match(space, src, dst).map { reduceGrounded(it) }
+    }
 
     /**
      * `matchReduceDeep` — like [matchReduce], but each result goes through the FULL
@@ -168,6 +171,7 @@ object Spaces {
      */
     @JvmStatic
     fun matchReduceDeep(space: Any?, src: Atom, dst: Atom): List<Atom> {
+        if (ResidualStats.enabled) ResidualStats.hit("matchReduceDeep", dst)
         val here = JettaProgram.selfSpaceName
         return match(space, src, dst).flatMap { result ->
             JettaCallSite.reduceBag(here, result.bare()).map { reduceGrounded(it) }
@@ -185,6 +189,7 @@ object Spaces {
      */
     @JvmStatic
     fun matchReduceTemplate(space: Any?, src: Atom, dst: Atom): List<Atom> {
+        if (ResidualStats.enabled) ResidualStats.hit("matchReduceTemplate", dst)
         val here = JettaProgram.selfSpaceName
         return match(space, src, dst).flatMap { result ->
             JettaCallSite.reduceTemplateBag(here, result.bare())
@@ -232,8 +237,9 @@ object Spaces {
         src: Expression,
         dst: Atom,
         templateFn: JettaFunction,
-    ): List<Atom> =
-        SpaceRegistry.getOrCreate(SpaceId.FromModule(spaceName)).match(src, dst).flatMap { substituted ->
+    ): List<Atom> {
+        if (ResidualStats.enabled) ResidualStats.hit("matchEval", dst)
+        return SpaceRegistry.getOrCreate(SpaceId.FromModule(spaceName)).match(src, dst).flatMap { substituted ->
             val unwrapped = if (substituted is BoundAtom) {
                 Matcher.installBindings(substituted.bindings)
                 substituted.atom
@@ -241,4 +247,5 @@ object Spaces {
             @Suppress("UNCHECKED_CAST")
             templateFn.apply(arrayOf<Any?>(unwrapped)) as List<Atom>
         }
+    }
 }

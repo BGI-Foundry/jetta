@@ -9,6 +9,7 @@ import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.compiler.frontend.ir.variableNames
 import net.singularity.jetta.runtime.JettaProgram.UNIT_ATOM
 import net.singularity.jetta.runtime.functions.JettaCallSite
+import net.singularity.jetta.runtime.functions.ResidualStats
 import net.singularity.jetta.runtime.functions.JettaFunction
 import net.singularity.jetta.runtime.functions.TypeEngine
 
@@ -34,6 +35,7 @@ object Evaluation {
     @JvmStatic
     fun __force(atom: Atom): List<Atom> {
         val term = atom.bare()
+        if (ResidualStats.enabled) ResidualStats.hit("__force", term)
         if (term !is Expression) return listOf(term)
         return JettaCallSite.reduceTemplateBag(JettaProgram.selfSpaceName, term).map { answer ->
             val value = answer.bare()
