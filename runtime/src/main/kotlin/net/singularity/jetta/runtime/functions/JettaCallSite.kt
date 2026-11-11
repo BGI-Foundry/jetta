@@ -138,6 +138,7 @@ object JettaCallSite {
         // cycle-safe single-valued spine below. The rule query honours the ordered-semantics
         // watermark, so a rule declared below the running `!`-form does not widen the branch.
         if (atom is Expression && atom.atoms.isNotEmpty()) {
+            groundedValue(atom)?.let { return listOf(it) }
             val bodies = allRuleBodies(spaceName, atom)
             if (bodies.size > 1) return bodies.flatMap { reduceToBag(spaceName, it.bare(), depth + 1) }
         }
@@ -217,6 +218,7 @@ object JettaCallSite {
     private fun reduceRelationalBag(spaceName: String, atom: Atom, depth: Int): List<Atom> {
         if (depth >= MAX_REDUCTION_STEPS) return listOf(atom)
         if (atom is Expression && atom.atoms.isNotEmpty()) {
+            groundedValue(atom)?.let { return listOf(it) }
             allRuleBodies(spaceName, atom).takeIf { it.isNotEmpty() }?.let { bodies ->
                 return foliateBranches(spaceName, bodies, depth)
             }
@@ -397,6 +399,7 @@ object JettaCallSite {
      * `Spaces.matchEval` uses), then the raw atom is unwrapped.
      */
     private fun reduceOnce(spaceName: String, expr: Expression): Atom? {
+        groundedValue(expr)?.let { return it }
         if (isRuntimeOwnedHead(expr)) return null
         ruleBodies(spaceName, expr).firstOrNull()?.let { return adoptBindings(it) }
         // A binary `(= a b)` may still be a redex under a reflective rule `(= (= $x $x) T)` once
@@ -405,6 +408,18 @@ object JettaCallSite {
         // No space rule applies: fall back to the registry (grounded op / compiled function), so
         // a term produced mid-reduction, like `(+ 2 3)` from `(((curry +) 2) 3)`, evaluates.
         return reduceViaRegistry(expr)
+    }
+
+    /**
+     * The value of a grounded operator (`+`, `<`, …) applied to operands it can compute over, or
+     * null. Asked before any `=` rule: in the reference the operator answers and a rule for the
+     * same term is never consulted — `(= (+ 1 1) 3)` leaves `(+ 1 1)` at 2.
+     */
+    private fun groundedValue(expr: Expression): Atom? {
+        val name = opHeadName(expr.atoms[0]) ?: return null
+        val entry = JettaLinkRegistry.lookup(name) ?: return null
+        if (!entry.groundedOp || entry.paramTypes.size != expr.atoms.size - 1) return null
+        return JettaLinkRegistry.invoke(entry, Array(expr.atoms.size - 1) { expr.atoms[it + 1] }) as? Atom
     }
 
     /**

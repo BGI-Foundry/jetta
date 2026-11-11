@@ -2,7 +2,13 @@ package net.singularity.jetta.runtime.functions
 
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
+import net.singularity.jetta.compiler.frontend.ir.Predefined
+import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
+import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.runtime.space.SpaceId
+import net.singularity.jetta.runtime.space.SpaceRegistry
+import java.nio.file.Files
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
 import kotlin.test.Test
@@ -54,6 +60,26 @@ class JettaCallSiteTest {
         assertTrue(result is Expression)
         assertTrue(result.atoms[1] is Grounded<*>)
         assertEquals(5, (result.atoms[1] as Grounded<*>).value)
+    }
+
+    @Test
+    fun groundedOperatorAnswersBeforeASpaceRule() {
+        // Measured on the reference (tests/hyperon/h19): `(= (+ 1 1) 3)` leaves `(+ 1 1)` at 2, also
+        // where a rule body produces the term, as `((adder 1) 1)` -> `(+ 1 1)` does.
+        JettaLinkRegistry.load(Files.createTempDirectory("jcs"), "none", javaClass.classLoader)
+        val space = "JettaCallSiteTest-grounded"
+        val plus = Special(Predefined.PLUS)
+        fun rule(lhs: Expression, rhs: Expression) =
+            Expression(Special(Predefined.PATTERN), lhs, rhs)
+        val onePlusOne = Expression(plus, Grounded(1), Grounded(1))
+        SpaceRegistry.getOrCreate(SpaceId.FromModule(space)).apply {
+            add(Expression(Special(Predefined.PATTERN), onePlusOne, Grounded(3)))
+            add(rule(Expression(Expression(Symbol("adder"), Variable("k")), Variable("x")),
+                Expression(plus, Variable("k"), Variable("x"))))
+        }
+        assertEquals(listOf(Grounded(2)), JettaCallSite.reduceBag(space, onePlusOne))
+        val adder1 = Expression(Symbol("adder"), Grounded(1))
+        assertEquals(Grounded(2), JettaCallSite.dispatch(space, adder1, arrayOf<Any?>(1)))
     }
 
     @Test
