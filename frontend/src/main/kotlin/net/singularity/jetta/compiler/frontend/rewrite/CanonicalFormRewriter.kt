@@ -397,11 +397,10 @@ class CanonicalFormRewriter(
                         }
                         // A rule shadowed by a builtin, or unreachable at this arity, counts as
                         // absent — see [userDefinition] and [isMultivaluedHead].
-                        val def = calleeAt(f.name, atom.atoms.size - 1)
-                        val userMultivalued = def != null && def.multivalued
+                        val multivalued = isMultivaluedHead(f.name, atom.atoms.size - 1)
+                        val userMultivalued = multivalued && calleeAt(f.name, atom.atoms.size - 1) != null
                         // A system multivalued function (e.g. `superpose`, `generate`).
-                        val systemMultivalued = def == null &&
-                                context.resolve(f.name, atom.atoms.size - 1)?.isMultiValued == true
+                        val systemMultivalued = multivalued && !userMultivalued
                         if (userMultivalued || systemMultivalued) {
                             // With multivalued sub-calls in its arguments this call is not
                             // registered at the parent scope; the children are scoped to it.
@@ -540,7 +539,7 @@ class CanonicalFormRewriter(
         if (atoms.isEmpty()) return false
         // A Symbol head may be a data constructor or a builtin, absent from definedFunctions.
         val head = atoms[0]
-        if (head is Symbol && calleeAt(head.name, atoms.size - 1)?.multivalued == true) return true
+        if (head is Symbol && calleeAt(head.name, atoms.size - 1) != null && isMultivaluedHead(head.name, atoms.size - 1)) return true
         atoms.drop(1).forEach {
             if (it is Expression && it.checkIsNonDeterministicRecursively()) return true
         }
@@ -575,18 +574,12 @@ class CanonicalFormRewriter(
     }
 
     /**
-     * Whether an application of [name] to [argumentCount] arguments answers a result BAG — a
-     * multivalued user function or system function. `match` is excluded: it owns its result
-     * scope and is never lifted.
-     *
-     * A name is this callee only at its own arity; at any other the form is data
-     * (`Context.resolveAtom` leaves it inert), e.g. a two-argument `(map-atom (1 2 3) mapfun)`.
+     * Whether an application of [name] to [argumentCount] arguments answers a result BAG
+     * ([Context.isMultivaluedApplication]). `match` is excluded: it owns its result scope and is
+     * never lifted.
      */
-    private fun isMultivaluedHead(name: String, argumentCount: Int): Boolean {
-        if (name == "match") return false
-        return calleeAt(name, argumentCount)?.multivalued
-            ?: (context.resolve(name, argumentCount)?.isMultiValued == true)
-    }
+    private fun isMultivaluedHead(name: String, argumentCount: Int): Boolean =
+        name != "match" && context.isMultivaluedApplication(name, argumentCount)
 
     /** [userDefinition], narrowed to a call that passes the number of arguments it declares. */
     private fun calleeAt(name: String, argumentCount: Int): SymbolDef? =

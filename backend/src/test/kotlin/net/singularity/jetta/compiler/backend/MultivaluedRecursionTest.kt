@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 /**
  * A function made multivalued by what it calls, recursing on itself or printed by its caller.
- * Each answer is the reference's (`metta-repl`), up to the order of the bag. All three failed to
+ * Each answer is the reference's (`metta-repl`), up to the order of the bag. Each failed to
  * load (VerifyError) or crashed (ClassCastException) before.
  */
 class MultivaluedRecursionTest : EmitterTestBase() {
@@ -72,5 +72,20 @@ class MultivaluedRecursionTest : EmitterTestBase() {
             """.trimIndent()
         )
         assertEquals("3", printed)
+    }
+
+    /** At another arity than it declares, a multivalued name is data, not a bag to lift (metta-repl). */
+    @Test
+    fun `a multivalued name applied at another arity is data`() {
+        val printed = run(
+            "MultivaluedAtOtherArity",
+            $$"""
+                (= (two $x) (superpose ($x 5)))
+                (= (wrap $a) (W $a))
+                !(println! (collapse (wrap (two 1 2))))
+                !(println! (collapse (wrap (two 1))))
+            """.trimIndent()
+        )
+        assertEquals(listOf("((W (two 1 2)))", "((W 1) (W 5))"), printed.lines())
     }
 }

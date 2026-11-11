@@ -14,7 +14,15 @@ import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.resolve.isMultivalued
 import net.singularity.jetta.compiler.frontend.resolve.isShadowedByRuntime
 
-class MarkMultivaluedFunctionsRewriter(val functions: MutableMap<String, FunctionDefinition>) : Rewriter {
+/**
+ * Marks every function whose body answers a result bag `multivalued`, to a fixpoint over the call
+ * graph. Whether a call answers one is [isMultivaluedApplication] (`Context`), the question the
+ * lift in [CanonicalFormRewriter] asks per call.
+ */
+class MarkMultivaluedFunctionsRewriter(
+    val functions: MutableMap<String, FunctionDefinition>,
+    private val isMultivaluedApplication: (name: String, arity: Int) -> Boolean,
+) : Rewriter {
     override fun rewrite(source: ParsedSource): ParsedSource {
         source.code.forEach {
             val def = it as FunctionDefinition
@@ -50,21 +58,7 @@ class MarkMultivaluedFunctionsRewriter(val functions: MutableMap<String, Functio
                 // in an argument slot is a value: its bag belongs to whoever applies it.
                 (atom.atoms[0] as? Lambda)?.let { if (checkAtom(it.body)) return true }
                 (atom.atoms[0] as? Symbol)?.let {
-                    // A rule shadowed by a runtime function is unreachable: every call site gets
-                    // the builtin, so the builtin's valuedness counts, not the rule's.
-                    // Guarded by arity, as `CanonicalFormRewriter.isMultivaluedHead` is: a call of
-                    // the wrong arity stays inert data in `Context.resolveAtom`, and the two passes
-                    // must agree.
-                    functions[it.name]?.takeUnless { def -> def.isShadowedByRuntime() }
-                        ?.takeIf { def -> def.params.size == atom.atoms.size - 1 }?.let { def ->
-                        if (def.isMultivalued()) {
-                            return true
-                        }
-                    }
-                    // A resolved multivalued system function (e.g. match).
-                    if (atom.resolved?.isMultiValued == true) {
-                        return true
-                    }
+                    if (isMultivaluedApplication(it.name, atom.atoms.size - 1)) return true
                 }
                 atom.atoms.drop(1).forEach {
                     if (checkAtom(it)) return true

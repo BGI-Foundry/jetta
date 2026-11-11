@@ -654,7 +654,7 @@ class Context private constructor(
     private fun applyPostResolveRewriters(source: ParsedSource): ParsedSource {
         val rewriter = CompositeRewriter()
         rewriter.add { ReplaceNodesRewriter(nodesToReplace) }
-        rewriter.add { MarkMultivaluedFunctionsRewriter(functions) }
+        rewriter.add { MarkMultivaluedFunctionsRewriter(functions, ::isMultivaluedApplication) }
         rewriter.add { LowerAssertExpressionsRewriter() }
         rewriter.add { QuotePureSymbolicBodiesRewriter() }
         rewriter.add { CanonicalFormRewriter(this) }
@@ -968,6 +968,21 @@ class Context private constructor(
 
     /** Resolve a call head knowing how many arguments the call site passes; see [SymbolTable.resolve]. */
     fun resolve(name: String, arity: Int): ResolvedSymbol? = symbols.resolve(name, arity)
+
+    /**
+     * Whether applying [name] to [arity] arguments answers a result BAG: the one valuedness
+     * question, asked per function by [MarkMultivaluedFunctionsRewriter] and per call by
+     * [CanonicalFormRewriter]. A user rule shadowed by a builtin is absent (every call links to
+     * the builtin); a name applied at another arity than it declares is data; a name several
+     * visible modules define answers the union of their rules.
+     */
+    fun isMultivaluedApplication(name: String, arity: Int): Boolean {
+        val def = definedFunctions[name]?.takeUnless { it.shadowedByRuntime }
+        val defArity = def?.func?.params?.size ?: def?.arity
+        if (def != null && (defArity == null || defArity == arity) && def.multivalued) return true
+        val resolved = resolve(name, arity) ?: return false
+        return resolved.isMultiValued && resolved.arrowType().types.size - 1 == arity
+    }
 
     /** Argument positions of [name] that take the unreduced term; see [JvmMethod.inertAtomParams]. */
     fun inertParamsOf(name: String?): Set<Int> =
