@@ -98,7 +98,7 @@ class JettaCallSiteTest {
     }
 
     @Test
-    fun bootstrapReturnsConstantCallSite() {
+    fun bootstrapSiteInvokesALambdaHead() {
         val lookup = MethodHandles.lookup()
         val invokedType = MethodType.methodType(
             Any::class.java,
@@ -123,5 +123,27 @@ class JettaCallSiteTest {
         val head = Symbol("Just")
         val out = cs.target.invokeWithArguments(head, arrayOf<Any?>(Symbol("v")))
         assertTrue(out is Expression)
+    }
+
+    @Test
+    fun aSiteLearnsALinkedHeadAndForgetsItWithTheProgram() {
+        JettaLinkRegistry.load(Files.createTempDirectory("jcs"), "none", javaClass.classLoader)
+        val type = MethodType.methodType(Any::class.java, Any::class.java, Array<Any?>::class.java)
+        val cs = JettaCallSite.bootstrap(MethodHandles.lookup(), "apply", type, emptySpace)
+        val site = cs.dynamicInvoker()
+        val plus = Symbol(Predefined.PLUS)
+        val initial = cs.target
+        assertEquals(Grounded(3), site.invoke(plus, arrayOf<Any?>(1, 2)))
+        val learned = cs.target
+        assertTrue(learned !== initial, "the site caches `+`")
+        assertEquals(Grounded(7), site.invoke(plus, arrayOf<Any?>(3, 4)))
+        // Operands `+` cannot compute fall back to dispatch, which leaves the call inert.
+        val inert = site.invoke(plus, arrayOf<Any?>(1, Symbol("a")))
+        assertEquals("(+ 1 a)", inert.toString())
+        // Another head misses the cached test and is dispatched as before.
+        assertTrue(site.invoke(Symbol("Just"), arrayOf<Any?>(Symbol("v"))) is Expression)
+        // Loading another program invalidates what the site learned.
+        JettaLinkRegistry.load(Files.createTempDirectory("jcs"), "none", javaClass.classLoader)
+        assertEquals(Grounded(5), site.invoke(plus, arrayOf<Any?>(2, 3)))
     }
 }

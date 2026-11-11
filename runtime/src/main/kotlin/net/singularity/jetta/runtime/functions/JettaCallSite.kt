@@ -6,7 +6,6 @@ import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
 import net.singularity.jetta.runtime.Matcher
 import java.lang.invoke.CallSite
-import java.lang.invoke.ConstantCallSite
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
 
@@ -25,7 +24,7 @@ import java.lang.invoke.MethodType
  *     `(head args...)` is its own normal form, as in the reference.
  *
  * The space name is a static bootstrap argument bound into the dispatch handle by [bootstrap],
- * which returns a [ConstantCallSite]: one dispatcher serves every site, with no per-site caching.
+ * which returns a [DispatchSite]: a site caches the linked function its head names (step 2).
  *
  * The other entry points serve the clause cascade of a compiled function: [reduceRelationalIfFree]
  * and [reduceOrInert] ask the space by unification, [nonReduced] builds the inert call.
@@ -115,10 +114,10 @@ object JettaCallSite {
     fun nonReduced(name: String, args: Array<Any?>): Expression = inertCall(Symbol(name), args)
 
     /**
-     * Bootstrap method for `invokedynamic` JIT-eval sites. `invokedType` is
+     * Bootstrap method for `invokedynamic` dispatch sites. `invokedType` is
      * `(Object, Object[]) -> Object` — head plus arg array, result boxed.
      * [spaceName] is a static bootstrap argument baked at the call site (the
-     * owning module's space name); it is bound as `dispatch`'s leading argument.
+     * owning module's space name); every call [dispatch]es in it, through the site's inline cache.
      */
     @JvmStatic
     fun bootstrap(
@@ -126,20 +125,7 @@ object JettaCallSite {
         @Suppress("UNUSED_PARAMETER") name: String,
         invokedType: MethodType,
         spaceName: String,
-    ): CallSite {
-        val target = INTERNAL_LOOKUP.findStatic(
-            JettaCallSite::class.java,
-            "dispatch",
-            MethodType.methodType(
-                Any::class.java,
-                String::class.java,
-                Any::class.java,
-                Array<Any?>::class.java,
-            ),
-        )
-        val bound = MethodHandles.insertArguments(target, 0, spaceName)
-        return ConstantCallSite(bound.asType(invokedType))
-    }
+    ): CallSite = DispatchSite(spaceName, invokedType)
 
     /** `(head args…)` with each argument as an atom. */
     private fun inertCall(head: Atom, args: Array<Any?>): Expression {
@@ -157,5 +143,4 @@ object JettaCallSite {
         return Expression(atoms)
     }
 
-    private val INTERNAL_LOOKUP: MethodHandles.Lookup = MethodHandles.lookup()
-}
+    }
