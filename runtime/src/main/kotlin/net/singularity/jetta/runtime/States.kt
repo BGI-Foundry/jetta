@@ -7,7 +7,7 @@ import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.JettaProgram.UNIT_ATOM
-import net.singularity.jetta.runtime.functions.JettaCallSite
+import net.singularity.jetta.runtime.functions.Evaluator
 import net.singularity.jetta.runtime.functions.TypeEngine
 
 /**
@@ -126,7 +126,7 @@ object States {
         // installed at run time (`(add-atom &self (= (status (Goal $g)) <state>))`), so the
         // argument arrives inert. Reduce it against the live space and retry.
         if (resolved is Expression && resolved.atoms.isNotEmpty()) {
-            val reduced = JettaCallSite.reduce(JettaProgram.selfSpaceName, resolved)
+            val reduced = Evaluator.reduce(JettaProgram.selfSpaceName, resolved)
             if (reduced !== resolved) return (reduced as? Grounded<*>)?.value as? StateCell
         }
         return null

@@ -7,10 +7,9 @@ import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
 import net.singularity.jetta.compiler.frontend.ir.bare
-import net.singularity.jetta.compiler.frontend.ir.operatorName
 import net.singularity.jetta.runtime.JettaProgram.UNIT_ATOM
 import net.singularity.jetta.runtime.functions.GroundedOps
-import net.singularity.jetta.runtime.functions.JettaCallSite
+import net.singularity.jetta.runtime.functions.Evaluator
 import net.singularity.jetta.runtime.functions.ResidualStats
 import net.singularity.jetta.runtime.functions.JettaFunction
 import net.singularity.jetta.runtime.space.Space
@@ -150,7 +149,7 @@ object Spaces {
     }
 
     /**
-     * `matchReduce` — like [match], but each result is passed through [reduceGrounded].
+     * `matchReduce` — like [match], but each result is passed through [GroundedOps.fold].
      * Used when the match TEMPLATE is a grounded-operator expression, e.g.
      * `(match &kb (, (Venus orbit $x au) (Mars orbit $y au)) (- $y $x))`: match substitutes
      * the bindings to `(- 1.5 0.7)` but returns it inert; hyperon evaluates it (→ 0.8). The
@@ -159,7 +158,7 @@ object Spaces {
     @JvmStatic
     fun matchReduce(space: Any?, src: Atom, dst: Atom): List<Atom> {
         if (ResidualStats.enabled) ResidualStats.hit("matchReduce", dst)
-        return match(space, src, dst).map { reduceGrounded(it) }
+        return match(space, src, dst).map { GroundedOps.fold(it) }
     }
 
     /**
@@ -174,13 +173,13 @@ object Spaces {
         if (ResidualStats.enabled) ResidualStats.hit("matchReduceDeep", dst)
         val here = JettaProgram.selfSpaceName
         return match(space, src, dst).flatMap { result ->
-            JettaCallSite.reduceBag(here, result.bare()).map { reduceGrounded(it) }
+            Evaluator.reduceBag(here, result.bare()).map { GroundedOps.fold(it) }
         }
     }
 
     /**
      * `matchReduceTemplate` — match, then reduce each substituted TEMPLATE applicatively
-     * ([JettaCallSite.reduceTemplateBag]).
+     * ([Evaluator.reduceTemplateBag]).
      *
      * The rewriter routes here a template whose nested calls are written over the match's own
      * pattern variables: the compiled template lambda captures them before the match runs.
@@ -192,30 +191,8 @@ object Spaces {
         if (ResidualStats.enabled) ResidualStats.hit("matchReduceTemplate", dst)
         val here = JettaProgram.selfSpaceName
         return match(space, src, dst).flatMap { result ->
-            JettaCallSite.reduceTemplateBag(here, result.bare())
+            Evaluator.reduceTemplateBag(here, result.bare())
         }
-    }
-
-    /**
-     * Reduce a fully-substituted grounded-operator expression to its value: nested
-     * sub-expressions first (`(- 8 (/ 4 6.4))`), then the head operator via [GroundedOps].
-     * A non-operator head, wrong arity, or a non-numeric operand leaves it inert, matching
-     * hyperon's "unreduced unless computable" rule.
-     */
-    private fun reduceGrounded(atom: Atom): Atom {
-        val inner = atom.bare()
-        if (inner !is Expression || inner.atoms.isEmpty()) return atom
-        // Applicative order: reduce the arguments whatever the head is — hyperon answers
-        // `(ln 4)` for `(ln (+ 2 2))`.
-        val reduced = inner.atoms.map { reduceGrounded(it) }
-        if (reduced.size == 3) {
-            val op = reduced[0].operatorName()
-            // null means "not computable": fall through to the rebuilt term.
-            if (op != null) GroundedOps.apply(op, reduced[1], reduced[2])?.let { return it }
-        }
-        // Nothing computed: keep the original atom (with its BoundAtom envelope) when no
-        // argument changed.
-        return if (reduced == inner.atoms) atom else Expression(reduced)
     }
 
     /**

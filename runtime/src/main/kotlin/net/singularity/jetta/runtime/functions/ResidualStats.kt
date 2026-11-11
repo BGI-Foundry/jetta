@@ -50,7 +50,7 @@ internal object ResidualStats {
     private fun kindOf(head: Any?, name: String, arity: Int): String = when {
         head is JettaFunction -> "lambda"
         head is Atom && head !is Symbol && head !is Special -> "computed"
-        JettaLinkRegistry.lookup(name)?.takeIf { it.paramTypes.size == arity } != null -> "linked"
+        Evaluator.linkedEntry(name, arity, builtins = false) != null -> "linked"
         BuiltinLinks.lookup(name) != null -> "builtin"
         else -> "rules-or-data"
     }

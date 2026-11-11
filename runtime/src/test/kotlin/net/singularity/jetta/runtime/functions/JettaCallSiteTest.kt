@@ -77,7 +77,7 @@ class JettaCallSiteTest {
             add(rule(Expression(Expression(Symbol("adder"), Variable("k")), Variable("x")),
                 Expression(plus, Variable("k"), Variable("x"))))
         }
-        assertEquals(listOf(Grounded(2)), JettaCallSite.reduceBag(space, onePlusOne))
+        assertEquals(listOf(Grounded(2)), Evaluator.reduceBag(space, onePlusOne))
         val adder1 = Expression(Symbol("adder"), Grounded(1))
         assertEquals(Grounded(2), JettaCallSite.dispatch(space, adder1, arrayOf<Any?>(1)))
     }

@@ -1,9 +1,11 @@
 package net.singularity.jetta.runtime.functions
 
 import net.singularity.jetta.compiler.frontend.ir.Atom
+import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.bare
+import net.singularity.jetta.compiler.frontend.ir.operatorName
 
 /**
  * Grounded arithmetic/comparison/boolean operators as individual static methods, registered in
@@ -92,9 +94,7 @@ object GroundedOps {
     /**
      * Dispatch a binary grounded operator by its surface symbol. Returns the computed
      * `Grounded`/`True`/`False`, or null when [op] is not a grounded operator or an operand
-     * is not a number ("not computable" — leave the application inert). Used by the runtime
-     * template reducer (`Spaces.reduceGrounded`) and [TypeEngine], so a template like
-     * `(- $y $x)` evaluates over operands that arrive as `Grounded` numbers at run time.
+     * is not a number ("not computable" — leave the application inert). See [applyTo].
      */
     @JvmStatic
     fun apply(op: String, a: Any?, b: Any?): Atom? = when (op) {
@@ -110,5 +110,34 @@ object GroundedOps {
         ">=" -> ge(a, b)
         "==" -> eq(a, b)
         else -> null
+    }
+
+    /**
+     * `(op a b)` computed, when [atoms] is a binary grounded operator over operands it can compute
+     * over; else null. Shared by [fold] and [TypeEngine], so a template like `(- $y $x)` evaluates
+     * over operands that arrive as `Grounded` numbers at run time.
+     */
+    fun applyTo(atoms: List<Atom>): Atom? {
+        if (atoms.size != 3) return null
+        val op = atoms[0].operatorName() ?: return null
+        return apply(op, atoms[1], atoms[2])
+    }
+
+    /**
+     * Reduce a fully-substituted grounded-operator expression to its value: nested
+     * sub-expressions first (`(- 8 (/ 4 6.4))`), then the head operator. A non-operator head,
+     * wrong arity, or a non-numeric operand leaves it inert, matching hyperon's "unreduced unless
+     * computable" rule.
+     */
+    fun fold(atom: Atom): Atom {
+        val inner = atom.bare()
+        if (inner !is Expression || inner.atoms.isEmpty()) return atom
+        // Applicative order: reduce the arguments whatever the head is — hyperon answers
+        // `(ln 4)` for `(ln (+ 2 2))`.
+        val reduced = inner.atoms.map { fold(it) }
+        applyTo(reduced)?.let { return it }
+        // Nothing computed: keep the original atom (with its BoundAtom envelope) when no
+        // argument changed.
+        return if (reduced == inner.atoms) atom else Expression(reduced)
     }
 }

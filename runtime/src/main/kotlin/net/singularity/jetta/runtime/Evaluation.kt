@@ -8,7 +8,7 @@ import net.singularity.jetta.compiler.frontend.ir.Variable
 import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.compiler.frontend.ir.variableNames
 import net.singularity.jetta.runtime.JettaProgram.UNIT_ATOM
-import net.singularity.jetta.runtime.functions.JettaCallSite
+import net.singularity.jetta.runtime.functions.Evaluator
 import net.singularity.jetta.runtime.functions.ResidualStats
 import net.singularity.jetta.runtime.functions.JettaFunction
 import net.singularity.jetta.runtime.functions.TypeEngine
@@ -37,7 +37,7 @@ object Evaluation {
         val term = atom.bare()
         if (ResidualStats.enabled) ResidualStats.hit("__force", term)
         if (term !is Expression) return listOf(term)
-        return JettaCallSite.reduceTemplateBag(JettaProgram.selfSpaceName, term).map { answer ->
+        return Evaluator.reduceTemplateBag(JettaProgram.selfSpaceName, term).map { answer ->
             val value = answer.bare()
             // The same eval-time BadArgType check a compiled data constructor makes.
             if (value is Expression) TypeChecks.typeCheckInert(value) else value
@@ -51,7 +51,7 @@ object Evaluation {
      * rules the space holds now answer. With none, the term is its own normal form.
      */
     @JvmStatic
-    fun __reduce(atom: Atom): List<Atom> = JettaCallSite.reduceRuntimeRuleCall(JettaProgram.selfSpaceName, atom)
+    fun __reduce(atom: Atom): List<Atom> = Evaluator.reduceRuntimeRuleCall(JettaProgram.selfSpaceName, atom)
 
     /**
      * `letMatch <pattern> <value> <body>` — the runtime of MeTTa's pattern-`let`

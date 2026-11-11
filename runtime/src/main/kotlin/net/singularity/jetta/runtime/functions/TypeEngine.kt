@@ -110,7 +110,7 @@ object TypeEngine {
     private fun applySubst(a: Atom, s: Map<String, Atom>): Atom {
         val w = walk(a, s)
         return when (w) {
-            is Expression -> reduceGroundedExpr(Expression(atoms = w.atoms.map { applySubst(it, s) }))
+            is Expression -> w.atoms.map { applySubst(it, s) }.let { GroundedOps.applyTo(it) ?: Expression(atoms = it) }
             else -> w
         }
     }
@@ -120,13 +120,6 @@ object TypeEngine {
      * ops). Used after [unify] to read pattern variables' bindings back out (e.g. `letMatch`).
      */
     fun resolve(a: Atom, s: Map<String, Atom>): Atom = applySubst(a, s)
-
-    /** Reduce a 3-element `(op x y)` grounded-op expression to its value, else return it as-is. */
-    private fun reduceGroundedExpr(e: Expression): Atom {
-        if (e.atoms.size != 3) return e
-        val op = nameOf(e.atoms[0]) ?: return e
-        return GroundedOps.apply(op, e.atoms[1], e.atoms[2]) ?: e
-    }
 
     /**
      * Rename every variable in [t] to a globally-fresh name, consistently within [t]. Called on
