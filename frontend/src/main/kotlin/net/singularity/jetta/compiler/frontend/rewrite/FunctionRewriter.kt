@@ -92,10 +92,11 @@ class FunctionRewriter(
     private var dataDepth = 0
 
     override fun rewrite(source: ParsedSource): ParsedSource {
-        val heads = ruleHeads(source.code, isReducibleName)
+        val code = declareLiteralRuleAdds(source.code, isReducibleName)
+        val heads = ruleHeads(code, isReducibleName)
         declaredHeads = heads.declared
         dynamicHeads = if (isReducibleName(Predefined.REDUCE)) heads.dynamic else emptySet()
-        source.code.forEach {
+        code.forEach {
             when (it) {
                 is Expression -> rewriteTopLevelExpression(it)
                 is Run -> rewriteTopLevelRun(it)
