@@ -511,14 +511,15 @@ class FunctionRewriter(
      * written, the tuple would be a data constructor whose multivalued elements are lifted into a
      * product. Rewritten to
      * `(__superpose (union-atom (collapse e1) (union-atom … (collapse en))))`: each `collapse`
-     * takes its element's bag whole. A tuple of data only (`(a b c)`, `((a b) (c d))`) is left alone.
+     * takes its element's bag whole, so `(superpose ((1 (superpose (a b))) (2 c)))` is
+     * `(1 a) (1 b) (2 c)`. A tuple of data only (`(a b c)`, `((a b) (c d))`) is left alone.
      */
     private fun unionSuperpose(expression: Expression): Expression? {
         val head = expression.atoms[0] as? Symbol ?: return null
         if (head.name != SUPERPOSE || expression.atoms.size != 2) return null
         val tuple = expression.atoms[1] as? Expression ?: return null
         // `(superpose (f …))` superposes what the CALL answers — a tuple only once it has run.
-        if (tuple.atoms.isEmpty() || isCall(tuple) || !tuple.atoms.any { isCall(it) }) return null
+        if (tuple.atoms.isEmpty() || isCall(tuple) || !tuple.atoms.any(::holdsCall)) return null
         val pos = expression.position
         val parts = tuple.atoms.map { Expression(Symbol(COLLAPSE, position = pos), it, position = pos) }
         val union = parts.dropLast(1).foldRight(parts.last() as Atom) { part, acc ->
@@ -542,6 +543,11 @@ class FunctionRewriter(
         val name = atom.headName() ?: return false
         return name in declaredHeads || isReducibleName(name)
     }
+
+    /** [atom] is a call or a tuple holding one outside a quote: `(1 (superpose (a b c)))`. */
+    private fun holdsCall(atom: Atom): Boolean =
+        isCall(atom) || atom is Expression && atom.atoms.isNotEmpty() && !atom.atoms[0].isAnyQuoteHead() &&
+            atom.atoms.any(::holdsCall)
 
     /** The `let`s made from a `chain`, by identity — see [forceLetTemplate]. */
     private val chainLets = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())

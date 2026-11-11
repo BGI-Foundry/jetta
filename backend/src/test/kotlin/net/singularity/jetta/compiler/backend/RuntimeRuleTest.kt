@@ -126,6 +126,19 @@ class RuntimeRuleTest : EmitterTestBase() {
     )
 
     /**
+     * An element is evaluated as a whole, so a call inside a data tuple multiplies out within that
+     * element only (corpus mettaset, measured on metta-repl). It was a product across elements.
+     */
+    @Test
+    fun `superpose evaluates each element of its tuple on its own`() = run(
+        "SuperposeElementCalls",
+        $$"""
+            !(assertEqualToResult (superpose ((1 (superpose (a b))) (2 c))) ((1 a) (1 b) (2 c)))
+            !(assertEqualToResult (superpose ((1 (quote (two))) (2 c))) ((1 (quote (two))) (2 c)))
+        """.trimIndent()
+    )
+
+    /**
      * A function's NAME where no function is expected is the symbol (smartdispatch): data holds
      * it, a returned one is applied by the variable-head dispatch. It was eta-expanded into a
      * `JettaLambda` object — ArrayStoreException in a data slot, and an NPE at compile when it
