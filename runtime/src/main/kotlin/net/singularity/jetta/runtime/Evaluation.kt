@@ -37,7 +37,7 @@ object Evaluation {
         val term = atom.bare()
         if (ResidualStats.enabled) ResidualStats.hit("__force", term)
         if (term !is Expression) return listOf(term)
-        return Evaluator.reduceTemplateBag(JettaProgram.selfSpaceName, term).map { answer ->
+        return Evaluator.evaluate(JettaProgram.selfSpaceName, term).map { answer ->
             val value = answer.bare()
             // The same eval-time BadArgType check a compiled data constructor makes.
             if (value is Expression) TypeChecks.typeCheckInert(value) else value

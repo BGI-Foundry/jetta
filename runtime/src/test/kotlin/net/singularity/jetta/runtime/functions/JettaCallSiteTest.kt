@@ -1,5 +1,6 @@
 package net.singularity.jetta.runtime.functions
 
+import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Predefined
@@ -77,9 +78,23 @@ class JettaCallSiteTest {
             add(rule(Expression(Expression(Symbol("adder"), Variable("k")), Variable("x")),
                 Expression(plus, Variable("k"), Variable("x"))))
         }
-        assertEquals(listOf(Grounded(2)), Evaluator.reduceBag(space, onePlusOne))
+        assertEquals(listOf(Grounded(2)), Evaluator.evaluate(space, onePlusOne))
         val adder1 = Expression(Symbol("adder"), Grounded(1))
         assertEquals(Grounded(2), JettaCallSite.dispatch(space, adder1, arrayOf<Any?>(1)))
+    }
+
+    @Test
+    fun argumentsAreEvaluatedBeforeTheHeadsRules() {
+        // Measured on the reference (tests/hyperon/h21): with `(= (g 1) 2)` and `(= (f2 2) two)`,
+        // `(f2 (g 1))` is `two` — the argument reaches `2` before `f2`'s rules are asked.
+        val space = "JettaCallSiteTest-order"
+        fun rule(lhs: Expression, rhs: Atom) = Expression(Special(Predefined.PATTERN), lhs, rhs)
+        SpaceRegistry.getOrCreate(SpaceId.FromModule(space)).apply {
+            add(rule(Expression(Symbol("g"), Grounded(1)), Grounded(2)))
+            add(rule(Expression(Symbol("f2"), Grounded(2)), Symbol("two")))
+        }
+        val call = Expression(Symbol("f2"), Expression(Symbol("g"), Grounded(1)))
+        assertEquals(listOf<Atom>(Symbol("two")), Evaluator.evaluate(space, call))
     }
 
     @Test

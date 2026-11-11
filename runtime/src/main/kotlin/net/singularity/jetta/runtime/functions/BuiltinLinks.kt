@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The compiler's BUILTINS, linkable by name at run time — `cdr-atom`, `cons-atom`, `size-atom`, … —
- * for [Evaluator.reduceTemplateBag], which reduces a term handed over as data.
+ * for [Evaluator.evaluate], which reduces a term handed over as data.
  *
  * [JettaLinkRegistry] holds only what a program's `.jctx` names (its functions and the grounded
  * operators); builtins compile to `INVOKESTATIC` and never appear there. The table is read off the

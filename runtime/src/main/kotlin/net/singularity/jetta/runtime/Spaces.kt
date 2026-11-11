@@ -30,6 +30,19 @@ object Spaces {
     internal fun reset() = importedModules.clear()
 
     /**
+     * Whether [module]'s definitions are visible from [space]: it is [space] itself, or was imported
+     * into it, directly or through a module imported there — as `match` reads through imports.
+     */
+    internal fun sees(space: String, module: String): Boolean {
+        if (space == module) return true
+        val direct = importedModules[space] ?: return false
+        if (module in direct) return true
+        val seen = hashSetOf(space)
+        fun go(s: String): Boolean = s == module || (seen.add(s) && importedModules[s].orEmpty().any(::go))
+        return direct.any(::go)
+    }
+
+    /**
      * Match [src] against the space identified by [space].
      *
      * [space] is `Object`: codegen passes a baked String name directly, while a space reached
@@ -162,8 +175,8 @@ object Spaces {
     }
 
     /**
-     * `matchReduceDeep` — like [matchReduce], but each result goes through the FULL
-     * evaluator (space rules, special forms, multi-rule union) before the grounded-op pass.
+     * `matchReduceDeep` — like [match], but each result is evaluated ([Evaluator.evaluate]):
+     * its calls, then the space rules, special forms and grounded operators it reaches.
      * Used when the template is a bare variable, which may bind a rule body that hyperon
      * evaluates: `(match &self (= (h 2) $x) $x)` answers the body's value, not the term.
      * Reduction runs in the current program's space; the queried space only supplies the atom.
@@ -173,13 +186,13 @@ object Spaces {
         if (ResidualStats.enabled) ResidualStats.hit("matchReduceDeep", dst)
         val here = JettaProgram.selfSpaceName
         return match(space, src, dst).flatMap { result ->
-            Evaluator.reduceBag(here, result.bare()).map { GroundedOps.fold(it) }
+            Evaluator.evaluate(here, result.bare())
         }
     }
 
     /**
      * `matchReduceTemplate` — match, then reduce each substituted TEMPLATE applicatively
-     * ([Evaluator.reduceTemplateBag]).
+     * ([Evaluator.evaluate]).
      *
      * The rewriter routes here a template whose nested calls are written over the match's own
      * pattern variables: the compiled template lambda captures them before the match runs.
@@ -191,7 +204,7 @@ object Spaces {
         if (ResidualStats.enabled) ResidualStats.hit("matchReduceTemplate", dst)
         val here = JettaProgram.selfSpaceName
         return match(space, src, dst).flatMap { result ->
-            Evaluator.reduceTemplateBag(here, result.bare())
+            Evaluator.evaluate(here, result.bare())
         }
     }
 

@@ -78,9 +78,12 @@ class MetaprogrammingExamplesTest {
             (= (color) (superpose (red yellow green)))
             """.trimIndent()
         )
+        // The rule body `match` answers is evaluated, as `!(match …)` is on the reference
+        // (tests/hyperon/h21). The reference's `eval` would stop one step earlier, at
+        // `(superpose …)`: the known one-step divergence of tests/hyperon/h03.
         r.eval("""!(eval '(match &self (= (color) _x) _x))""".dollars()).let {
             assertTrue(it.isSuccess)
-            assertEquals("[(superpose (red yellow green))]", it.result.toString())
+            assertEquals("[red, yellow, green]", it.result.toString())
         }
     }
 

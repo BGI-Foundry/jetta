@@ -19,24 +19,25 @@ import net.singularity.jetta.runtime.Spaces
  * code enters through [JettaCallSite] (call sites the compiler emits) and through the builtins that
  * evaluate a term ([Spaces.matchReduceDeep], `Evaluation.__force`, `Evaluation.__reduce`, …).
  *
- * Three strategies, still separate:
- *  * [reduceBag] — rule first: the term is rewritten by the space's `(= term $r)` rules to a normal
- *    form, a runtime-built special form is executed ([executeSpecialForm]);
- *  * [reduceTemplateBag] — applicative: arguments first, then one step on the head;
- *  * [reduceRelational] — union over every rule by unification, each branch with its own bindings.
+ * Two strategies:
+ *  * [evaluate] / [evaluateCall] — applicative, as the reference evaluates: arguments first, then
+ *    one step on the head, whose answer is evaluated again;
+ *  * [reduceRelational] — union over every rule by unification, each branch with its own bindings,
+ *    for a compiled function called with a free variable.
  *
  * Every step asks the same two questions of a head: is it a compiled function or grounded operator
  * of this arity ([linkedEntry]), and is it a form the runtime executes itself ([SPECIAL_FORMS]).
  */
 internal object Evaluator {
 
-    /** Reduction budget — guards against non-terminating rule cycles like `(= (foo) (foo))`. */
-    private const val MAX_REDUCTION_STEPS = 1024
+    /**
+     * Evaluation budget: nesting of a term plus steps through rules. Guards against a rule cycle
+     * longer than one step, `(= (a) (b)) (= (b) (a))`; the term reached is answered inert.
+     */
+    private const val MAX_DEPTH = 1024
 
-    /** Nesting budget for [reduceTemplateBag]'s applicative walk, and a cap on how far one
-     *  template may fork. A template is a written term, so both are far above anything real. */
-    private const val MAX_TEMPLATE_DEPTH = 64
-    private const val MAX_TEMPLATE_BRANCHES = 1024
+    /** A cap on how far one term's argument bags may fork. */
+    private const val MAX_BRANCHES = 1024
 
     // --- heads -------------------------------------------------------------------------------
 
@@ -57,7 +58,12 @@ internal object Evaluator {
         val entry = JettaLinkRegistry.lookup(name)
             ?: (if (builtins) BuiltinLinks.lookup(name) else null)
             ?: return null
-        return entry.takeIf { it.paramTypes.size == arity }
+        if (entry.paramTypes.size != arity) return null
+        // A module's function answers only where the module is visible: `g` of a module imported
+        // into `&m` does not reduce `(g 3)` evaluated in `&self` (the compiler applies the same rule
+        // to each `!`-run, by the imports above it).
+        val owner = entry.owner ?: return entry
+        return entry.takeIf { Spaces.sees(JettaProgram.selfSpaceName, owner) }
     }
 
     /**
@@ -74,113 +80,95 @@ internal object Evaluator {
             // reference does.
             Matcher.resolveBinding(expr.atoms.firstOrNull() ?: return false) is Variable
 
-    // --- rule first ----------------------------------------------------------------------------
+    // --- evaluation ----------------------------------------------------------------------------
 
     /**
-     * Rewrite [atom] by the `(= atom $r)` rules of [spaceName] to its normal form. Used by grounded
-     * ops whose argument arrived inert because its head became a rule head only at run time
-     * (a rule installed by `add-atom`). A term with no applicable rule is returned unchanged.
+     * Evaluate [atom] to its result bag, as the reference does: a runtime special form
+     * (`match`/`if`/`let`/`==`/`empty`) is executed with its own evaluation order, `quote` is a
+     * boundary, and any other application has its arguments evaluated first (each may be a bag,
+     * so the call runs once per combination) and then takes one step on its head ([evaluateCall]).
+     *
+     * Used for a term that arrives as data and must be evaluated: a `match` template or a rule body
+     * the space returned, a held argument (`__force`).
+     */
+    fun evaluate(spaceName: String, atom: Atom): List<Atom> = evalTerm(spaceName, atom, 0)
+
+    /**
+     * One step on the head of [call], whose arguments are already values, then evaluation of what
+     * the step answers:
+     *  * a grounded operator over computable operands, or a compiled function, answers its value;
+     *  * a runtime special form is executed;
+     *  * otherwise every `(= call $r)` rule answers (a union, as in the reference), each body
+     *    evaluated in turn with its rule's bindings kept on the result;
+     *  * no rule: the call is its own normal form, so a data constructor stays as written.
+     *
+     * Entered directly by `JettaCallSite.dispatch` and `Evaluation.__reduce`, whose arguments the
+     * compiled caller has evaluated.
+     */
+    fun evaluateCall(spaceName: String, call: Expression): List<Atom> = evalCall(spaceName, call, 0)
+
+    /**
+     * [evaluate], for a caller that wants one normal form: the single answer, or [atom] itself when
+     * there is none or several. Used by `States` to reach a state cell addressed by a term a rule
+     * installed at run time rewrites to it.
      */
     fun reduce(spaceName: String, atom: Atom): Atom {
         if (ResidualStats.enabled) ResidualStats.hit("reduce", atom)
-        return reduceToFixedPoint(spaceName, atom)
+        return evaluate(spaceName, atom).singleOrNull() ?: atom
     }
 
-    /**
-     * Evaluate [atom] with the full rule-first reducer (rules, special forms, multi-rule union) and
-     * answer the whole bag. Used where a term arrives as data and must be evaluated, e.g. a `match`
-     * whose template is a bare variable bound to a rule body, which hyperon evaluates before
-     * returning.
-     */
-    fun reduceBag(spaceName: String, atom: Atom): List<Atom> = reduceToBag(spaceName, atom, 0)
-
-    /**
-     * Canonical MeTTa evaluation: repeatedly rewrite `current` via a space rule
-     * `(= current $r)` until it no longer changes (its normal form) or the
-     * reduction budget / a cycle is hit. Non-Expression atoms and empty
-     * expressions are already normal forms.
-     */
-    private fun reduceToFixedPoint(spaceName: String, atom: Atom): Atom {
-        var current = atom
-        val seen = HashSet<Atom>()
-        var steps = 0
-        while (current is Expression && current.atoms.isNotEmpty()) {
-            if (steps++ >= MAX_REDUCTION_STEPS) break
-            if (!seen.add(current)) break // cycle — bail at this symbolic fixed point
-            val reduced = reduceOnce(spaceName, current) ?: break
-            if (reduced == current) break // rule matched but produced the same term
-            current = reduced
+    private fun evalTerm(spaceName: String, atom: Atom, depth: Int): List<Atom> {
+        val inner = atom.bare()
+        if (depth >= MAX_DEPTH || inner !is Expression || inner.atoms.isEmpty()) return listOf(inner)
+        if (opHeadName(inner.atoms[0]) == Predefined.QUOTE) return listOf(inner)
+        executeSpecialForm(spaceName, inner, depth)?.let { produced ->
+            return produced.flatMap { evalTerm(spaceName, it, depth + 1) }
         }
-        return current
-    }
-
-    /**
-     * Reduce [atom] to its normal-form bag. A term matching more than one `(= term $r)` rule
-     * reduces via each and the results union, as in hyperon. Otherwise [reduceToFixedPoint] drives
-     * rewriting, and a normal form that is a runtime-constructed special form
-     * (`match`/`if`/`==`/`empty`/`let`) is executed by [executeSpecialForm], each produced element
-     * reduced again. Any other normal form is its own singleton. [depth] bounds the recursion.
-     */
-    private fun reduceToBag(spaceName: String, atom: Atom, depth: Int): List<Atom> {
-        if (depth >= MAX_REDUCTION_STEPS) return listOf(atom)
-        // Multi-rule union. Only genuine multiplicity branches here; the 0/1-rule case takes the
-        // cycle-safe single-valued spine below. The rule query honours the ordered-semantics
-        // watermark, so a rule declared below the running `!`-form does not widen the branch.
-        if (atom is Expression && atom.atoms.isNotEmpty()) {
-            groundedValue(atom)?.let { return listOf(it) }
-            val bodies = allRuleBodies(spaceName, atom)
-            if (bodies.size > 1) return bodies.flatMap { reduceToBag(spaceName, it.bare(), depth + 1) }
+        // Cartesian product of the argument bags, as the compiled `flat-map?` lifts build,
+        // capped at MAX_BRANCHES.
+        var combos: List<List<Atom>> = listOf(emptyList())
+        for (arg in inner.atoms.drop(1)) {
+            val bag = evalTerm(spaceName, arg, depth + 1)
+            val next = ArrayList<List<Atom>>(combos.size * bag.size)
+            for (prefix in combos) {
+                for (value in bag) {
+                    if (next.size >= MAX_BRANCHES) break
+                    next.add(prefix + value)
+                }
+            }
+            combos = next
         }
-        val nf = reduceToFixedPoint(spaceName, atom)
-        // `Empty` is the reference interpreter's marker for "no result", not a symbol that can be
-        // a value: its own stdlib defines `(= (empty) Empty)`, and reducing to it yields the empty
-        // bag.
-        if (nf is Symbol && nf.name == EMPTY_RESULT) return emptyList()
-        val bag = executeSpecialForm(spaceName, nf, depth) ?: return listOf(nf)
-        return bag.flatMap { reduceToBag(spaceName, it.bare(), depth + 1) }
+        val head = inner.atoms[0]
+        return combos.flatMap { args -> evalCall(spaceName, Expression(listOf(head) + args), depth) }
+    }
+
+    private fun evalCall(spaceName: String, call: Expression, depth: Int): List<Atom> {
+        if (depth >= MAX_DEPTH || call.atoms.isEmpty()) return listOf(call)
+        groundedValue(call)?.let { return listOf(it) }
+        invokeMultivalued(call)?.let { return it }
+        invokeScalar(call)?.let { return listOf(it) }
+        executeSpecialForm(spaceName, call, depth)?.let { produced ->
+            return produced.flatMap { evalTerm(spaceName, it, depth + 1) }
+        }
+        val rules = allRuleBodies(spaceName, call)
+        if (rules.isEmpty()) return listOf(call)
+        return rules.flatMap { rule ->
+            val body = rule.bare()
+            // `Empty` is the reference interpreter's marker for "no result", not a value: its own
+            // stdlib defines `(= (empty) Empty)`.
+            if (body is Symbol && body.name == EMPTY_RESULT) return@flatMap emptyList()
+            // A rule that answers the call itself, `(= (foo) (foo))`: a symbolic fixed point.
+            if (body == call) return@flatMap listOf(rule)
+            val values = evalTerm(spaceName, body, depth + 1)
+            if (rule is BoundAtom) values.map { BoundAtom(it.bare(), rule.bindings) } else values
+        }
     }
 
     /**
-     * One rewrite step: query the space for `(= expr $r)` and return the
-     * substituted `$r` of the first matching rule, or null if no rule applies.
-     * Bindings carried on a [BoundAtom] result are installed into the current
-     * [Matcher] frame so they propagate upward (the same convention
-     * `Spaces.matchEval` uses), then the raw atom is unwrapped.
-     */
-    private fun reduceOnce(spaceName: String, expr: Expression): Atom? {
-        groundedValue(expr)?.let { return it }
-        if (isRuntimeOwnedHead(expr)) return null
-        ruleBodies(spaceName, expr).firstOrNull()?.let { return adoptBindings(it) }
-        // A binary `(= a b)` may still be a redex under a reflective rule `(= (= $x $x) T)` once
-        // its operands are reduced.
-        reduceEqOperands(spaceName, expr)?.let { return it }
-        // No space rule applies: fall back to the registry (grounded op / compiled function), so
-        // a term produced mid-reduction, like `(+ 2 3)` from `(((curry +) 2) 3)`, evaluates.
-        return reduceViaRegistry(expr)
-    }
-
-    /**
-     * Reduce the operands of a binary `(= a b)` and, if the reduced `(= a' b')` matches an `=` rule
-     * (typically the reflective `(= (= $x $x) T)`), return that rewrite. Returns null (leave
-     * `(= a b)` unchanged) when nothing reduces or no rule matches; the unchanged-operands check
-     * prevents re-entry.
-     */
-    private fun reduceEqOperands(spaceName: String, expr: Expression): Atom? {
-        val atoms = expr.atoms
-        if (atoms.size != 3) return null
-        val head = atoms[0]
-        if (opHeadName(head) != Predefined.PATTERN) return null
-        val a = reduceToFixedPoint(spaceName, atoms[1])
-        val b = reduceToFixedPoint(spaceName, atoms[2])
-        if (a == atoms[1] && b == atoms[2]) return null // neither operand reduced — nothing new
-        return ruleBodies(spaceName, Expression(listOf(head, a, b))).firstOrNull()?.let { adoptBindings(it) }
-    }
-
-    /**
-     * Execute a special form produced mid-reduction and return its result bag, or null when [atom]
-     * is not one (the caller keeps it as its own singleton). A `match`/`if`/`==`/`empty`/`let`
-     * built by a rule body at run time has no compiled node, so it is interpreted here against the
-     * live space. Fires only for these heads at their exact arity.
+     * Execute a runtime special form and return what it produces for the caller to evaluate, or
+     * null when [atom] is not one at its exact arity. A `match`/`if`/`==`/`empty`/`let` that is
+     * built as data — by a rule body, a template, a quoted term — has no compiled node, so it is
+     * interpreted here against the live space.
      */
     private fun executeSpecialForm(spaceName: String, atom: Atom, depth: Int): List<Atom>? {
         val atoms = (atom as? Expression)?.atoms ?: return null
@@ -191,29 +179,27 @@ internal object Evaluator {
             SPECIAL_MATCH -> if (atoms.size == 4) Spaces.match(atoms[1], atoms[2], atoms[3]) else null
             // (empty) — the empty result bag (hyperon's `empty` grounded function).
             SPECIAL_EMPTY -> if (atoms.size == 1) emptyList() else null
-            // (if <cond> <then> <else>) — reduce the condition (executing any nested special
-            // form, e.g. the `==` guard), pick ONE branch lazily; the caller reduces it.
+            // (if <cond> <then> <else>) — lazy: evaluate the condition, answer the ONE branch it
+            // picks, or a recursive definition written as a term would never terminate.
             SPECIAL_IF -> if (atoms.size == 4) {
-                val cond = reduceToBag(spaceName, atoms[1], depth + 1).firstOrNull()
-                listOf(if (cond != null && JettaProgram.isTruthy(cond)) atoms[2] else atoms[3])
+                evalTerm(spaceName, atoms[1], depth + 1).map { cond ->
+                    if (JettaProgram.isTruthy(cond.bare())) atoms[2] else atoms[3]
+                }
             } else null
-            // (== a b) — structural equality of the reduced operands; yields True/False.
+            // (== a b) — structural equality of the evaluated operands; yields True/False.
             SPECIAL_EQ -> if (atoms.size == 3) {
-                val a = reduceToBag(spaceName, atoms[1], depth + 1).firstOrNull() ?: atoms[1]
-                val b = reduceToBag(spaceName, atoms[2], depth + 1).firstOrNull() ?: atoms[2]
+                val a = evalTerm(spaceName, atoms[1], depth + 1).firstOrNull() ?: atoms[1]
+                val b = evalTerm(spaceName, atoms[2], depth + 1).firstOrNull() ?: atoms[2]
                 listOf(if (a == b) TRUE_SYMBOL else FALSE_SYMBOL)
             } else null
-            // (let <pattern> <value> <body>) — a `let` built by a rule body at run time (a source
-            // `let` is lowered by `LetRewriter`), e.g. the reference's
-            // `(= ((lambda $var $body) $arg) (let $var $arg $body))`. Evaluate the value, unify the
-            // pattern against each result, and answer the substituted body for the caller to
-            // reduce. A value that does not unify contributes nothing, as in `letMatch`.
+            // (let <pattern> <value> <body>) — a `let` built at run time (a source `let` is lowered
+            // by `LetRewriter`), e.g. the reference's `(= ((lambda $var $body) $arg) (let $var $arg
+            // $body))`. Evaluate the value, unify the pattern against each result, and answer the
+            // substituted body. A value that does not unify contributes nothing, as in `letMatch`.
             SPECIAL_LET -> if (atoms.size == 4) {
-                reduceToBag(spaceName, atoms[2], depth + 1).mapNotNull { value ->
+                evalTerm(spaceName, atoms[2], depth + 1).mapNotNull { value ->
                     val s = HashMap<String, Atom>()
-                    if (TypeEngine.unify(atoms[1], value.bare(), s)) {
-                        TypeEngine.resolve(atoms[3], s)
-                    } else null
+                    if (TypeEngine.unify(atoms[1], value.bare(), s)) TypeEngine.resolve(atoms[3], s) else null
                 }
             } else null
             else -> null
@@ -232,7 +218,7 @@ internal object Evaluator {
     fun reduceRelational(spaceName: String, call: Expression): List<Atom> = reduceRelationalBag(spaceName, call, 0)
 
     private fun reduceRelationalBag(spaceName: String, atom: Atom, depth: Int): List<Atom> {
-        if (depth >= MAX_REDUCTION_STEPS) return listOf(atom)
+        if (depth >= MAX_DEPTH) return listOf(atom)
         if (atom is Expression && atom.atoms.isNotEmpty()) {
             groundedValue(atom)?.let { return listOf(it) }
             allRuleBodies(spaceName, atom).takeIf { it.isNotEmpty() }?.let { bodies ->
@@ -267,92 +253,18 @@ internal object Evaluator {
         return out
     }
 
-    // --- applicative ---------------------------------------------------------------------------
-
-    /**
-     * Reduce a match TEMPLATE that the space has already substituted the match's bindings into —
-     * `(stv (* 0.8 (s-tv (TV (Evaluation …)))) …)` — to its result BAG.
-     *
-     * The compiled path cannot: a template's pattern variables are captured into the template
-     * lambda before the match runs, so a call written over them would receive an unbound
-     * `Variable`. Here the term arrives ground and is walked applicatively — arguments first (each
-     * may be a bag, so the parent runs once per combination), then one step on the head:
-     *
-     *  * a compiled function ([invokeMultivalued], [invokeScalar]), preferred over the space's `=`
-     *    rules that hold the same clauses;
-     *  * otherwise [reduceBag] — space rules, special forms, grounded operators;
-     *  * otherwise the term is its own normal form, so a data constructor (`stv`, `Cons`) stays as
-     *    written.
-     *
-     * `quote` is a boundary, as everywhere else: its content is data and is not walked.
-     */
-    fun reduceTemplateBag(spaceName: String, atom: Atom): List<Atom> = reduceTemplate(spaceName, atom, 0)
-
-    private fun reduceTemplate(spaceName: String, atom: Atom, depth: Int): List<Atom> {
-        val inner = atom.bare()
-        if (depth >= MAX_TEMPLATE_DEPTH || inner !is Expression || inner.atoms.isEmpty()) {
-            return listOf(inner)
-        }
-        val head = inner.atoms[0]
-        if (opHeadName(head) == Predefined.QUOTE) return listOf(inner)
-        // `if` is lazy: only the chosen branch is reduced, or a recursive definition written as a
-        // term would never terminate.
-        if (opHeadName(head) == SPECIAL_IF && inner.atoms.size == 4) {
-            return reduceTemplate(spaceName, inner.atoms[1], depth + 1).flatMap { cond ->
-                val branch = if (JettaProgram.isTruthy(cond.bare())) inner.atoms[2] else inner.atoms[3]
-                reduceTemplate(spaceName, branch, depth + 1)
-            }
-        }
-        // Cartesian product of the argument bags, as the compiled `flat-map?` lifts build,
-        // capped at MAX_TEMPLATE_BRANCHES.
-        var combos: List<List<Atom>> = listOf(emptyList())
-        for (arg in inner.atoms.drop(1)) {
-            val bag = reduceTemplate(spaceName, arg, depth + 1)
-            val next = ArrayList<List<Atom>>(combos.size * bag.size)
-            for (prefix in combos) {
-                for (value in bag) {
-                    if (next.size >= MAX_TEMPLATE_BRANCHES) break
-                    next.add(prefix + value)
-                }
-            }
-            combos = next
-        }
-        val out = ArrayList<Atom>(combos.size)
-        for (args in combos) {
-            val expr = Expression(listOf(head) + args)
-            val bag = invokeMultivalued(expr)
-            if (bag != null) { out.addAll(bag); continue }
-            val value = invokeScalar(expr)
-            if (value != null) { out.add(value); continue }
-            // A space rule answers its body, a new term to evaluate. It is walked again from depth
-            // 0: the nesting budget bounds one term's shape, not recursion through rules.
-            for (r in reduceBag(spaceName, expr)) {
-                val body = r.bare()
-                if (body is Expression && body != expr) out.addAll(reduceTemplate(spaceName, body, 0))
-                else out.add(r)
-            }
-        }
-        return out
-    }
-
     /**
      * The bag of a call whose head has no compiled definition, only rules that reach the space at
-     * run time (see `Evaluation.__reduce`). The rules are asked by unification, as
-     * `JettaCallSite.reduceOrInert` asks them, so a free variable in the call is bound per rule and
-     * each answer keeps its branch's bindings — `(get-state (status (Goal $goal)))` over two
-     * `status` rules binds `$goal` once per goal. Each rule body is then EVALUATED, which is what a
-     * rule answers. No rule: the call is its own normal form.
+     * run time (see `Evaluation.__reduce`): [evaluateCall] on the call with its variables'
+     * bindings substituted. The rules are asked by unification, so a free variable in the call is
+     * bound per rule and each answer keeps its branch's bindings — `(get-state (status (Goal $goal)))`
+     * over two `status` rules binds `$goal` once per goal.
      */
     fun reduceRuntimeRuleCall(spaceName: String, atom: Atom): List<Atom> {
         if (ResidualStats.enabled) ResidualStats.hit("__reduce", atom)
         val call = Matcher.resolveDeep(atom.bare())
         if (call !is Expression || call.atoms.isEmpty()) return listOf(call)
-        val rules = ruleBodies(spaceName, call)
-        if (rules.isEmpty()) return listOf(call)
-        return rules.flatMap { rule ->
-            val values = reduceTemplate(spaceName, rule.bare(), 0)
-            if (rule is BoundAtom) values.map { BoundAtom(it.bare(), rule.bindings) } else values
-        }
+        return evaluateCall(spaceName, call)
     }
 
     // --- one step on a linked head -------------------------------------------------------------
@@ -383,8 +295,8 @@ internal object Evaluator {
 
     /**
      * Invoke [expr]'s head as a SINGLE-VALUED compiled function over the already-reduced arguments,
-     * or null when it is not one. Preferred over [reduceBag], whose rewrite by the function's
-     * clauses is one step, not an evaluation. Unlike [reduceViaRegistry], a primitive result is
+     * or null when it is not one. Preferred over the space's rules, which hold the same clauses as
+     * terms. Unlike [reduceViaRegistry], a primitive result is
      * boxed to an atom rather than declined.
      */
     private fun invokeScalar(expr: Expression): Atom? {
@@ -464,7 +376,7 @@ internal object Evaluator {
 
     private const val REDUCE_VAR = "__reduce_r"
 
-    /** The reference interpreter's "no result" symbol — see [reduceToBag]. */
+    /** The reference interpreter's "no result" symbol — see [evalCall]. */
     private const val EMPTY_RESULT = "Empty"
 
     // Special-form head names. `if`/`==` mirror Predefined.IF / Predefined.COND_EQ; `match`/`empty`

@@ -20,7 +20,7 @@ import java.lang.invoke.MethodType
  *  2. a head naming a compiled function or grounded op of matching arity is linked
  *     ([Evaluator.linkedEntry]);
  *  3. with a JIT env installed, the application is compiled and run ([JettaJit.eval]);
- *  4. otherwise it is reduced by the space's `(= e $r)` rules ([Evaluator.reduceBag]) — by
+ *  4. otherwise it is evaluated by the space's `(= e $r)` rules ([Evaluator.evaluate]) — by
  *     unification, so free-variable arguments reduce too. No applicable rule: the inert
  *     `(head args...)` is its own normal form, as in the reference.
  *
@@ -64,10 +64,11 @@ object JettaCallSite {
                 else -> results        // non-deterministic application — return the bag
             }
         }
-        // Reduce to a bag, so a special form constructed mid-reduction is executed and several
-        // matching rules union. A single result is returned unwrapped; an empty or multi-element
-        // bag is non-determinism for the caller.
-        val bag = Evaluator.reduceBag(spaceName, callExpr)
+        // Evaluated as the reference evaluates the application: an argument the caller passed as
+        // data (a `=` form, `(= (= $x $x) T)`) is evaluated, then one step on the head, so a special
+        // form constructed mid-reduction is executed and several matching rules union. A single
+        // result is returned unwrapped; an empty or multi-element bag is non-determinism.
+        val bag = Evaluator.evaluate(spaceName, callExpr)
         return if (bag.size == 1) bag[0] else bag
     }
 

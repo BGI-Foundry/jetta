@@ -30,6 +30,8 @@ object JettaLinkRegistry {
         val multivalued: Boolean,
         /** A grounded operator (`+`/`-`/…): a null result means "not computable" — leave inert. */
         val groundedOp: Boolean = false,
+        /** The module that defines it (the `.jctx` owner column); null for a grounded operator. */
+        val owner: String? = null,
     )
 
     private val table = HashMap<String, Entry>()
@@ -62,7 +64,7 @@ object JettaLinkRegistry {
                 val ownerClass = Class.forName(owner.replace('/', '.'), false, loader)
                 val mt = MethodType.fromMethodDescriptorString(descriptor, loader)
                 val handle = lookup.findStatic(ownerClass, name, mt)
-                table[name] = Entry(handle, mt.parameterArray(), mt.returnType(), multivalued.toBoolean())
+                table[name] = Entry(handle, mt.parameterArray(), mt.returnType(), multivalued.toBoolean(), owner = owner)
             } catch (_: ReflectiveOperationException) {
                 // Unresolvable link — leave it out; dispatch falls back to rule reduction.
             }
