@@ -119,7 +119,7 @@ internal interface EmitScope {
 
     /**
      * Coerce the value about to be returned (a body or if-arm) to this function's return type.
-     * Scalar functions only; the multivalued path returns a List.
+     * Scalar functions and lambdas only; the multivalued path returns a List.
      *
      *  - reference return, primitive on the stack → wrap in a Grounded;
      *  - primitive return, reference on the stack → unwrap;
@@ -131,6 +131,9 @@ internal interface EmitScope {
         val rt = function.returnType ?: return
         val bt = atom.type ?: return
         val rtIsValue = rt is GroundedType && rt.isGroundedValue()
+        // A multivalued call leaves its bag whatever its element type says: a lambda returning
+        // `(loop …)` of a multivalued `loop` returns that List as its reference result.
+        if (!rtIsValue && stackShapeType(atom) == GroundedType.LIST) return
         val btIsValue = bt is GroundedType && bt.isGroundedValue()
         // The real JVM shape, not the node's type: a lambda call typed Any/Atom may already be
         // unboxed to a primitive (see [stackShapeType]).

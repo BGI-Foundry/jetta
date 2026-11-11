@@ -280,4 +280,14 @@ object JettaProgram {
             else -> false
         }
     }
+
+    /**
+     * A number handed to a primitive slot. A bag's elements arrive raw (`(seq $acc)` boxes an
+     * `Integer`) or as atoms (`superpose` answers `Grounded`), so both are accepted.
+     */
+    @JvmStatic
+    fun asNumber(value: Any?): Number = when (val v = value.bare()) {
+        is Grounded<*> -> v.value as Number
+        else -> v as Number
+    }
 }

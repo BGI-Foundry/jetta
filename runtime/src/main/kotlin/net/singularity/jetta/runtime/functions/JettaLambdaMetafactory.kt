@@ -233,7 +233,18 @@ object JettaLambdaMetafactory {
     }
 
     private fun unboxPrimitive(mv: MethodVisitor, wrapperInternal: String, method: String, desc: String) {
-        mv.visitTypeInsn(Opcodes.CHECKCAST, wrapperInternal)
+        if (wrapperInternal == "java/lang/Number") {
+            // A number arrives raw or as a Grounded atom; see JettaProgram.asNumber.
+            mv.visitMethodInsn(
+                Opcodes.INVOKESTATIC,
+                "net/singularity/jetta/runtime/JettaProgram",
+                "asNumber",
+                "(Ljava/lang/Object;)Ljava/lang/Number;",
+                false,
+            )
+        } else {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, wrapperInternal)
+        }
         mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, wrapperInternal, method, desc, false)
     }
 

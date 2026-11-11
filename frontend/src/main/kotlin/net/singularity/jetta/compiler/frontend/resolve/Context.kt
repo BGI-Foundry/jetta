@@ -819,15 +819,17 @@ class Context private constructor(
                     resolveArguments(expression, scope)
                     val lambda = expression.arguments()[0] as Lambda
                     val bodyType = lambda.body.type ?: GroundedType.ATOM
-                    // A lambda whose body is a Unit call — `(map? (\ _x (println _x)) (pick))` —
-                    // must still return a reference for the `JettaFunction` SAM (codegen leaves
-                    // a null placeholder after a void call), so its return is retyped ANY.
-                    val elementType = if (bodyType == GroundedType.UNIT) {
-                        lambda.arrowType = lambda.arrowType?.let {
-                            ArrowType(it.types.dropLast(1) + GroundedType.ANY)
-                        }
-                        GroundedType.ANY
-                    } else bodyType
+                    // A Unit body — `(map? (\ _x (println _x)) (pick))` — must still return a
+                    // reference for the `JettaFunction` SAM (codegen leaves a null placeholder
+                    // after a void call), so its return is retyped ANY.
+                    val elementType = if (bodyType == GroundedType.UNIT) GroundedType.ANY else bodyType
+                    // The lift typed the return provisionally, as the bag's element type. A body
+                    // answering a reference widens it — `(println! $v)` over an Int bag is an Atom;
+                    // a primitive one leaves it, so a bag keeps its elements' representation.
+                    val values = setOf(GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.BOOLEAN, GroundedType.STRING)
+                    if (lambda.arrowType?.types?.last() in values && elementType !in values) {
+                        lambda.arrowType = ArrowType(lambda.arrowType!!.types.dropLast(1) + elementType)
+                    }
                     expression.type = SeqType(elementType, lambda.body.position)
                     expression.resolved = mapSymbol
                 }
