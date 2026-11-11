@@ -26,7 +26,7 @@ internal fun markDefinitionsShadowedByRuntime(source: ParsedSource, symbols: Sym
  * How many arguments a builtin takes. Read off the JVM descriptor (its last entry is the
  * return type) rather than the `arrowType`, which is null for some system functions.
  */
-private fun builtinArity(builtin: ResolvedSymbol): Int =
+internal fun builtinArity(builtin: ResolvedSymbol): Int =
     builtin.jvmMethod.descriptor.parseDescriptor().size - 1
 
 /**

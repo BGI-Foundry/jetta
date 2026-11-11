@@ -10,6 +10,7 @@ import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
 import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.JettaProgram
+import net.singularity.jetta.runtime.TypeChecks
 import net.singularity.jetta.runtime.Matcher
 import net.singularity.jetta.runtime.Spaces
 
@@ -35,6 +36,8 @@ internal object Evaluator {
      * longer than one step, `(= (a) (b)) (= (b) (a))`; the term reached is answered inert.
      */
     private const val MAX_DEPTH = 1024
+
+    private const val GET_TYPE = "get-type"
 
     /** A cap on how far one term's argument bags may fork. */
     private const val MAX_BRANCHES = 1024
@@ -121,6 +124,11 @@ internal object Evaluator {
         val inner = atom.bare()
         if (depth >= MAX_DEPTH || inner !is Expression || inner.atoms.isEmpty()) return listOf(inner)
         if (opHeadName(inner.atoms[0]) == Predefined.QUOTE) return listOf(inner)
+        // `(get-type X SPACE)`, the space-scoped flavour the reference's grounded `get-type` accepts
+        // when it is called directly (`(eval (get-type $atom $space))` in the stdlib's `type-cast`).
+        if (opHeadName(inner.atoms[0]) == GET_TYPE && inner.atoms.size == 3) {
+            return TypeChecks.getTypesIn(inner.atoms[2], inner.atoms[1])
+        }
         executeSpecialForm(spaceName, inner, depth)?.let { produced ->
             return produced.flatMap { evalTerm(spaceName, it, depth + 1) }
         }

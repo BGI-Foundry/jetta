@@ -106,6 +106,52 @@ object Convert {
     }
 
     /**
+     * One result's bindings as a grounded value, the second half of a `collapse-bind` pair.
+     * Printed as hyperon prints a `Bindings` atom: `{ $y = $z }`, `{  }` when empty.
+     */
+    class Bindings(val map: Map<String, Atom>) {
+        override fun toString(): String =
+            map.entries.joinToString(", ", "{ ", " }") { (k, v) -> "${if (k.startsWith("$")) k else "$$k"} = $v" }
+
+        override fun equals(other: Any?): Boolean = other is Bindings && other.map == map
+        override fun hashCode(): Int = map.hashCode()
+    }
+
+    /**
+     * `collapse-bind` — minimal MeTTa's collapse: the WHOLE result bag of its argument as one
+     * expression of `(atom bindings)` pairs, each result keeping the bindings it was produced under.
+     * A barrier like `collapse`, so the argument arrives as the full [List].
+     */
+    @JvmStatic
+    fun `collapse-bind`(value: Any?): Atom {
+        fun pair(a: Any?): Atom = when (a) {
+            is BoundAtom -> Expression(listOf(a.atom, Grounded(Bindings(a.bindings))))
+            is Atom -> Expression(listOf(a, Grounded(Bindings(emptyMap()))))
+            else -> Expression(listOf(Grounded(a), Grounded(Bindings(emptyMap()))))
+        }
+        return when (value) {
+            null -> Expression(emptyList())
+            is List<*> -> Expression(value.map(::pair))
+            else -> Expression(listOf(pair(value)))
+        }
+    }
+
+    /**
+     * `superpose-bind` — the inverse of [`collapse-bind`]: each `(atom bindings)` pair becomes a
+     * branch answering the atom under its bindings.
+     */
+    @JvmStatic
+    fun `superpose-bind`(pairs: Atom): List<Atom> {
+        val tuple = pairs.bare() as? Expression ?: return listOf(pairs.bare())
+        return tuple.atoms.map { p ->
+            val pair = p.bare()
+            if (pair !is Expression || pair.atoms.size != 2) return@map pair
+            val bindings = ((pair.atoms[1] as? Grounded<*>)?.value as? Bindings)?.map.orEmpty()
+            if (bindings.isEmpty()) pair.atoms[0] else BoundAtom(pair.atoms[0], bindings)
+        }
+    }
+
+    /**
      * `once` — a non-determinism barrier that keeps only the FIRST result of its argument.
      * The multivalued argument arrives as the full [List] (like `collapse`); `once` returns
      * its first element (unwrapping the per-branch [BoundAtom] to the substituted value), or

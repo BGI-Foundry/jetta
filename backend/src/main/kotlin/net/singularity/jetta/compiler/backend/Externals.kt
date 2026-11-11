@@ -138,6 +138,7 @@ private val EXTERNALS: List<Builtin> = buildList {
         add(Builtin(RuntimeNames.ATOM_SET_OPS, op, fn(ATOM, ATOM, ATOM), terms = setOf(0, 1)))
     }
     add(Builtin(RuntimeNames.ATOM_OPS, "car-atom", fn(ATOM, ATOM), terms = setOf(0)))
+    add(Builtin(RuntimeNames.ATOM_OPS, "size-atom", fn(ATOM, ATOM), terms = setOf(0)))
     add(Builtin(RuntimeNames.ATOM_OPS, "cdr-atom", fn(ATOM, ATOM), terms = setOf(0)))
     // `get-type`: the type(s) of its argument, or empty when ill-typed. Reads the `:` facts.
     // Fully inert: `(drop (Cons 1 Nil))` is type-checked as written, not evaluated.
@@ -172,6 +173,10 @@ private val EXTERNALS: List<Builtin> = buildList {
     add(Builtin(RuntimeNames.STATES, "get-state", fn(ATOM, ATOM), impure = true))
     add(Builtin(RuntimeNames.STATES, "change-state!", fn(ATOM, ANY, ATOM), impure = true))
     add(Builtin(RuntimeNames.CONVERT, "collapse", fn(ANY, ATOM), impure = true))
+    // `collapse-bind` / `superpose-bind`: minimal MeTTa's collapse and its inverse, over
+    // `(atom bindings)` pairs. `collapse-bind` is a barrier (Predefined.BARRIER_FUNCTIONS).
+    add(Builtin(RuntimeNames.CONVERT, "collapse-bind", fn(ANY, ATOM), impure = true))
+    add(Builtin(RuntimeNames.CONVERT, "superpose-bind", fn(ATOM, ATOMS), impure = true))
     // `msort`: sort a tuple (typically a `collapse` result) into a canonical order, so a
     // non-deterministic bag can be compared against a literal.
     add(Builtin(RuntimeNames.CONVERT, "msort", fn(ANY, ATOM)))

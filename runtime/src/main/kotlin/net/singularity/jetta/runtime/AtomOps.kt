@@ -33,6 +33,16 @@ object AtomOps {
         if (atom.bare() is Variable) Symbol("True") else Symbol("False")
 
     /**
+     * `size-atom` — the number of elements of an expression: `(size-atom (a b c))` → 3. A
+     * non-expression is the reference's `(Error (size-atom a) Atom is not an ExpressionAtom)`.
+     */
+    @JvmStatic
+    fun `size-atom`(atom: Atom): Atom = when (val e = atom.bare()) {
+        is Expression -> Grounded(e.atoms.size)
+        else -> Expression(Symbol("Error"), Expression(Symbol("size-atom"), e), Symbol("Atom is not an ExpressionAtom"))
+    }
+
+    /**
      * `car-atom` — the first element of a non-empty expression, e.g.
      * `(car-atom (a b c))` → `a`. An empty expression or a non-expression argument is an
      * error (hyperon returns an `(Error … )` atom), which we surface the same way.

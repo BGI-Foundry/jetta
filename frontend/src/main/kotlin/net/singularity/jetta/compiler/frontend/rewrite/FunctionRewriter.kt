@@ -39,9 +39,15 @@ class FunctionRewriter(
      * `let` binds is not forced there — see [heldMetaParams] and [forceLetTemplate].
      */
     private val termParamsOf: (String) -> Set<Int> = inertParamsOf,
+    /**
+     * Whether a runtime builtin takes over a definition of [name] at that arity (the stdlib's own
+     * `collapse` rule): such a definition is never called, so its parameters say nothing about
+     * how its callers pass arguments. See `Context.isShadowedByRuntime`.
+     */
+    private val isShadowedByRuntime: (String, Int) -> Boolean = { _, _ -> false },
 ) : Rewriter {
     private val typeInfo = mutableMapOf<String, Atom>()
-    private val metaUses = MetaUseWalker({ it in patterns }, isReducibleName, termParamsOf)
+    private val metaUses = MetaUseWalker(::isCalledDefinition, isReducibleName, termParamsOf)
     private val unifyLowering = UnifyLowering(metaUses, isReducibleName)
     private val matchTemplates =
         MatchTemplateLowering({ it in declaredHeads }, isReducibleName, ::isMultivaluedFunction, ::rewriteAtom)
@@ -162,11 +168,18 @@ class FunctionRewriter(
         // sets only grow, and each is bounded by its declaration.
         var held = mapOf<String, Set<Int>>()
         repeat(MAX_HOLD_ROUNDS) {
-            val next = patterns.keys.associateWith { heldParamsOf(it, held) }.filterValues { it.isNotEmpty() }
+            val next = patterns.keys.filter(::isCalledDefinition).associateWith { heldParamsOf(it, held) }
+                .filterValues { it.isNotEmpty() }
             if (next == held) return@repeat
             held = next
         }
         return held
+    }
+
+    /** A function of this file that a call to [name] reaches, i.e. not one a builtin shadows. */
+    private fun isCalledDefinition(name: String): Boolean {
+        val clauses = patterns[name] ?: return false
+        return clauses.none { isShadowedByRuntime(name, it.pattern.atoms.size - 1) }
     }
 
     /** Rewrites each VALUE use of a [held] parameter to `(__force $x)` — see [heldMetaParams]. */

@@ -20,7 +20,6 @@ import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
 import net.singularity.jetta.runtime.JettaProgram
 import net.singularity.jetta.runtime.space.SpaceImpl
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -28,24 +27,20 @@ import java.util.concurrent.atomic.AtomicInteger
  * to JVM bytecode at call time through the same [Emitter] pipeline the AOT compiler uses,
  * loading the bytecode and invoking it — one code path for build time and call time.
  *
- * With a [JitEnv] installed, eval'd code resolves and links against the running program's
- * functions ([newEvalContext]); without one, only system functions resolve.
+ * With a [JitEnv] installed (the REPL), eval'd code resolves and links against the running
+ * program's functions ([newEvalContext]). Without one — a compiled program — the term goes to the
+ * runtime [Evaluator] instead, which sees the program's linked functions and rules; a system-only
+ * compile could not.
  */
 object JettaJit {
     private val counter = AtomicInteger(0)
-
-    /**
-     * Structural-shape cache: an expression compiled once is re-invoked on every later
-     * [eval] of the same shape. Keyed by the data's string form.
-     */
-    private val cache = ConcurrentHashMap<String, CompiledEval>()
 
     /**
      * Heads that BIND the variables under them, so an atom carrying variables is still a runnable
      * program — a `match` pattern being the case reflective eval exists for. Everything else with a
      * variable in it is treated as a template; see [isRunnableProgram].
      */
-    private val BINDING_HEADS = setOf("match", "let", "let*", "chain", "unify", "case", "collapse")
+    private val BINDING_HEADS = setOf("match", "let", "let*", "chain", "unify", "case", "collapse", "collapse-bind")
 
     private class CompiledEval(val clazz: Class<*>, val entryMethod: String)
 
@@ -66,13 +61,12 @@ object JettaJit {
         // Anything that is not a runnable program is handed back as it stands.
         if (!isRunnableProgram(atom)) return listOf(atom)
         if (ResidualStats.enabled) ResidualStats.hit("eval", atom)
-        val env = JitEnvRegistry.current()
-        // The structural cache is sound only for the env-less (system-only) path: with an env
-        // the result depends on which program is running and on its current rule set, so
-        // env-evals recompile every time.
-        val compiled =
-            if (env == null) cache.getOrPut(cacheKey(atom)) { compile(atom, null) }
-            else compile(atom, env)
+        // Without an env (a compiled program; only the REPL installs one) eval'd code could see no
+        // user function, so `(eval (cons-atom g (5)))` stayed `(g 5)`. The runtime evaluator sees
+        // them all — linked functions, space rules, grounded operators — as `__force` does.
+        val env = JitEnvRegistry.current() ?: return normalize(Evaluator.evaluate(JettaProgram.selfSpaceName, atom))
+        // Recompiled every time: the result depends on the program's current rule set.
+        val compiled = compile(atom, env)
         val raw = compiled.clazz.getMethod(compiled.entryMethod).invoke(null)
         return normalize(raw)
     }
@@ -93,8 +87,6 @@ object JettaJit {
      */
     @JvmStatic
     fun metta(code: Any?, type: Any?, space: Any?): List<Atom> = eval(code)
-
-    private fun cacheKey(code: Atom): String = code.toString()
 
     /**
      * Whether [atom] is a program this compiler can run, as opposed to a value or template to hand

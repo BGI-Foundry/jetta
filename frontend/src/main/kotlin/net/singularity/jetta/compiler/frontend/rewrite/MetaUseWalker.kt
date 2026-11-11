@@ -49,6 +49,20 @@ internal class MetaUseWalker(
                     headName == "let" && atoms.size == 4 && atoms[1] is Variable ->
                         atom.copy(listOf(head, atoms[1], walk(atoms[2], false), walk(atoms[3], resultPos)))
                     head is Variable -> atom.copy(listOf(head) + atoms.drop(1).map { walk(it, false) })
+                    // `(eval $x)`: the runtime `eval` evaluates the term a variable holds, so the
+                    // variable is a term. An expression argument is compiled, i.e. evaluated, first.
+                    headName in EVAL_HEADS && atoms.size >= 2 && atoms[1] is Variable -> {
+                        termUses(atoms[1], onUse)
+                        atom.copy(listOf(head, atoms[1]) + atoms.drop(2).map { walk(it, false) })
+                    }
+                    // `(unifyMatch NAMES PATTERN VALUE (\ VARS THEN) (\ () ELSE))`, a lowered `unify`: the
+                    // value is evaluated, the pattern binds, the branches are bodies.
+                    headName == UNIFY_MATCH && atoms.size == 6 ->
+                        atom.copy(listOf(head, atoms[1], asTerm(atoms[2]), walk(atoms[3], false), walk(atoms[4], resultPos), walk(atoms[5], resultPos)))
+                    head is Special && head.value == Predefined.LAMBDA && atoms.size == 3 -> {
+                        asTerm(atoms[1])
+                        atom.copy(listOf(head, atoms[1], walk(atoms[2], resultPos)))
+                    }
                     headName != null && (headName in PATTERN_BINDING_HEADS || headName.startsWith("match")) ->
                         asTerm(atom)
                     headName != null && head is Symbol && !(isUserFunction(headName) || isReducibleName(headName)) ->
@@ -87,8 +101,12 @@ internal class MetaUseWalker(
          * `match…` is matched by prefix.
          */
         internal val PATTERN_BINDING_HEADS = setOf(
-            "let", "let*", "unify", "unifyMatch", "letMatch", "case", "chain", "sealed", "atom-subst",
-            Predefined.LAMBDA,
+            "let", "let*", "unify", UNIFY_MATCH, "letMatch", "case", "chain", Predefined.LAMBDA,
         )
+
+        private const val UNIFY_MATCH = "unifyMatch"
+
+        /** Minimal MeTTa's evaluation primitives: their runtime implementation evaluates a term. */
+        private val EVAL_HEADS = setOf("eval", "evalc", "metta")
     }
 }

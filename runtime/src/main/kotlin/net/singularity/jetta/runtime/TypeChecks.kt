@@ -34,6 +34,18 @@ object TypeChecks {
     }
 
     /**
+     * `(get-type <atom> <space>)` — every type of [atom] in [space], the reference's grounded
+     * `get-type` called with its space argument (reached only through the runtime evaluator, as in
+     * the reference only `eval` calls it so). `&self` is read through the run watermark like
+     * [`get-type`].
+     */
+    internal fun getTypesIn(space: Any?, atom: Atom): List<Atom> {
+        val name = Spaces.resolveSpaceName(space)
+        if (name == JettaProgram.selfSpaceName) return `get-type`(atom)
+        return TypeEngine.inferTypes(States.derefDeep(atom), Spaces.spaceOf(name).getAtoms())
+    }
+
+    /**
      * Eval-time type check for a user-function application. [callExpr] is the `(f arg…)` the
      * generated prologue rebuilt via [JettaCallSite.nonReduced]. Returns
      * `(Error <callExpr> (BadArgType pos expected actual))` when an argument does not match

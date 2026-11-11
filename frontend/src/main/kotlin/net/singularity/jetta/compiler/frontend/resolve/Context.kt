@@ -988,6 +988,13 @@ class Context private constructor(
     fun inertParamsOf(name: String?): Set<Int> =
         name?.let { resolve(it)?.jvmMethod?.inertAtomParams }.orEmpty()
 
+    /**
+     * Whether a runtime builtin takes over a definition of [name] with [arity] parameters — the
+     * rule [markDefinitionsShadowedByRuntime] applies once the definition exists.
+     */
+    fun isShadowedByRuntime(name: String, arity: Int): Boolean =
+        symbols.systemFunction(name)?.let { builtinArity(it) == arity } == true
+
     /** Argument positions of [name] that take the term in the reference; see [JvmMethod.termParams]. */
     fun termParamsOf(name: String?): Set<Int> =
         name?.let { resolve(it)?.jvmMethod }?.let { it.inertAtomParams + it.termParams }.orEmpty()

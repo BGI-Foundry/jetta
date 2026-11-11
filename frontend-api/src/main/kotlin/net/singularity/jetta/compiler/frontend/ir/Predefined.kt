@@ -50,7 +50,7 @@ object Predefined {
      * (`assertEqual` compares bags as multisets). A multivalued call in their argument position is
      * passed as a List rather than lifted into a map/flat-map.
      */
-    val BARRIER_FUNCTIONS = setOf("collapse", "assertEqual", "assertEqualToResult", "msort", "once", "unique")
+    val BARRIER_FUNCTIONS = setOf("collapse", "collapse-bind", "assertEqual", "assertEqualToResult", "msort", "once", "unique")
 }
 
 /** The name of an operator head, whether it is stored as a [Special] or a [Symbol]. */

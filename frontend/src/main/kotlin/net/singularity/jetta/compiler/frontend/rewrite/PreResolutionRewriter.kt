@@ -20,6 +20,7 @@ fun preResolutionRewriter(
             isReducibleName = { context.resolve(it) != null },
             inertParamsOf = context::inertParamsOf,
             termParamsOf = context::termParamsOf,
+            isShadowedByRuntime = context::isShadowedByRuntime,
         )
     }
     add { LetRewriter() }
