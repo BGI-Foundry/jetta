@@ -5,6 +5,7 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.FunctionDefinition
 import net.singularity.jetta.compiler.frontend.ir.Lambda
+import net.singularity.jetta.compiler.frontend.ir.Match
 
 class ReplaceNodesRewriter(private val nodesToReplace: Map<Atom, Atom>) : Rewriter {
     override fun rewrite(source: ParsedSource): ParsedSource {
@@ -21,11 +22,18 @@ class ReplaceNodesRewriter(private val nodesToReplace: Map<Atom, Atom>) : Rewrit
         nodesToReplace[atom] ?: when (atom) {
             is Expression -> rewriteExpression(atom)
             is Lambda -> rewriteLambda(atom)
+            is Match -> rewriteMatch(atom)
             else -> atom
         }
 
     private fun rewriteExpression(expression: Expression): Atom =
         expression.copy(atoms = expression.atoms.map(::rewriteAtom))
+
+    private fun rewriteMatch(match: Match): Atom {
+        val branches = match.branches.map { it.copy(body = rewriteAtom(it.body)) }
+        if (branches.indices.all { branches[it].body === match.branches[it].body }) return match
+        return Match(branches, match.returnType, match.position).also { it.type = match.type }
+    }
 
     private fun rewriteLambda(lambda: Lambda): Atom =
         lambda.copy(body = rewriteAtom(lambda.body))

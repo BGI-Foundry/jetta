@@ -43,7 +43,8 @@ class Context private constructor(
     private val SUPERPOSE = "superpose"
     // Transient working state of a resolve pass; never shared by [fork].
     private val unresolvedElements = mutableMapOf<Int, AtomWithTypeInfo>()
-    private val nodesToReplace = mutableMapOf<Atom, Atom>()
+    // By identity: an equal term elsewhere (`(next 3)` quoted as an expected value) is not the node.
+    private val nodesToReplace: MutableMap<Atom, Atom> = java.util.IdentityHashMap()
     private var main: FunctionDefinition? = null
     private val mapSymbol = mapImpl?.let { ResolvedSymbol(it, null, false) }
     private val flatMapSymbol = flatMapImpl?.let { ResolvedSymbol(it, null, false) }
@@ -508,7 +509,10 @@ class Context private constructor(
                     atom.type = data.second
                     atom.scope = data.first.body as? Expression
                     if (suggestedType != null && atom.type != null && !isAssignableFrom(suggestedType, atom.type!!)) {
-                        if (atom.type == GroundedType.ATOM) {
+                        if (suggestedType == GroundedType.EXPRESSION) {
+                            // A meta-type is checked where the value arrives, not inferred: an untyped
+                            // parameter stays `Atom`, and a value is a BadArgType ([badExpressionArgument]).
+                        } else if (atom.type == GroundedType.ATOM) {
                             atom.type = suggestedType
                             scope.data[atom.name] = suggestedType
                         } else {
@@ -522,7 +526,9 @@ class Context private constructor(
             }
 
             is Grounded<*> -> {
-                if (suggestedType != null && !isAssignableFrom(suggestedType, atom.type!!)) {
+                if (suggestedType != null && suggestedType != GroundedType.EXPRESSION &&
+                    !isAssignableFrom(suggestedType, atom.type!!)
+                ) {
                     messageCollector.add(IncompatibleTypesMessage(suggestedType, atom.type!!, atom.position))
                     return
                 }
@@ -557,7 +563,8 @@ class Context private constructor(
                         atom.type = GroundedType.ATOM
                         return
                     }
-                    if (suggestedType != null) {
+                    // An `Expression` slot takes any symbol as it is (`(next foo)`).
+                    if (suggestedType != null && suggestedType != GroundedType.EXPRESSION) {
                         messageCollector.add(CannotResolveSymbolMessage(atom.name, atom.position))
                     }
                     return
@@ -613,6 +620,35 @@ class Context private constructor(
 
             else -> TODO("atom=$atom -> $scope -> ${atom.javaClass}")
         }
+    }
+
+    /**
+     * The `(Error <call> (BadArgType <pos> Expression <type>))` a call to a user function answers
+     * when a value that is never an expression — a number, string or Bool, literal or typed so —
+     * reaches an `Expression` parameter, as the reference answers it; null otherwise. A call in
+     * that slot is fine: the parameter holds the term. A value known only at run time is checked
+     * there (`TypeChecks.expressionArgument`).
+     */
+    private fun badExpressionArgument(call: Expression, arrowType: ArrowType, scope: Scope): Atom? {
+        val name = (call.atoms[0] as Symbol).name
+        if (definedFunctions[name] == null) return null
+        call.arguments().forEachIndexed { i, arg ->
+            if (arrowType.types[i] != GroundedType.EXPRESSION || arg is Expression) return@forEachIndexed
+            val actual = when {
+                arg is Symbol && (arg.name == "True" || arg.name == "False") -> "Bool"
+                arg.type == GroundedType.INT || arg.type == GroundedType.LONG || arg.type == GroundedType.DOUBLE -> "Number"
+                arg.type == GroundedType.STRING -> "String"
+                arg.type == GroundedType.BOOLEAN -> "Bool"
+                else -> return@forEachIndexed
+            }
+            val error = Expression(
+                Symbol("Error"), Expression(call.atoms, position = call.position),
+                Expression(Symbol("BadArgType"), Grounded(i + 1), Symbol("Expression"), Symbol(actual)),
+                position = call.position,
+            )
+            return Expression(PredefinedAtoms.QUOTE, error, position = call.position).also { resolveAtom(it, scope) }
+        }
+        return null
     }
 
     private fun applyPostResolveRewriters(source: ParsedSource): ParsedSource {
@@ -673,6 +709,7 @@ class Context private constructor(
                     }
                     expression.resolved = resolved
                     expression.type = resolved.arrowType().types.last()
+                    badExpressionArgument(expression, arrowType, scope)?.let { nodesToReplace[expression] = it }
                     // `(match SPACE (quote PATTERN) …)`: the pattern gets a pre-built index.
                     if (atom.name == "match" && expression.arguments().size >= 2) {
                         val pattern = (expression.arguments()[1] as? Expression)?.arguments()?.get(0)

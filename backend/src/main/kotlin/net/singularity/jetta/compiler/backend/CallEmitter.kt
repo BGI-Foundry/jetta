@@ -20,11 +20,12 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
     ) {
         val (jvmSymbol, _) = resolved ?: throw UnresolvedSymbolError(functionName)
         if (resolved.alternatives.isNotEmpty()) {
-            emitMultiOwnerCall(mv, jvmSymbol, resolved.alternatives, arguments)
+            emitMultiOwnerCall(mv, jvmSymbol, resolved.alternatives, functionName, arguments)
             return
         }
+        val call = Expression(listOf(Symbol(functionName)) + arguments)
         arguments.forEachIndexed { index, arg ->
-            emitArgument(mv, jvmSymbol, index, arg)
+            emitArgument(mv, jvmSymbol, index, arg, call)
         }
         mv.visitMethodInsn(
             Opcodes.INVOKESTATIC,
@@ -39,12 +40,13 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
         }
     }
 
-    /** Emit argument [index] of a call to [jvmSymbol], coerced to that parameter's shape. */
+    /** Emit argument [index] of [call] to [jvmSymbol], coerced to that parameter's shape. */
     private fun emitArgument(
         mv: LocalVariablesSorter,
         jvmSymbol: JvmMethod,
         index: Int,
         arg: Atom,
+        call: Expression,
     ) {
         val argType = arg.type
         if (jvmSymbol.isParameterBooleanType(index) && arg is Symbol &&
@@ -82,7 +84,7 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
             values.emitGroundedValueArg(mv, arg, argType)
         } else {
             emitAtom(mv, arg, null, false, jvmSymbol.doesParameterHaveAnyType(index))
-            narrowArgumentToExpression(mv, jvmSymbol, index, argType)
+            narrowArgumentToExpression(mv, jvmSymbol, index, argType, call)
             unwrapArgumentToPrimitive(mv, jvmSymbol, index, argType)
         }
     }
@@ -104,22 +106,40 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
     }
 
     /**
-     * `CHECKCAST` an argument whose static type is the erased `Atom`/`Object` to an `Expression`
+     * Narrow an argument whose static type is the erased `Atom`/`Object` to an `Expression`
      * parameter, e.g. a `$tail` destructured from `(($pattern $template) $tail)`; the verifier
-     * would reject the call otherwise. A grounded value is a genuine type error and a `SeqType`
-     * a different bridge, so both are left alone.
+     * would reject the call otherwise. A value that is not an expression goes to
+     * `TypeChecks.expressionArgument`, which answers the reference's `BadArgType` for a grounded
+     * value; the [call] term is built only then. A statically grounded value is resolved away
+     * (`Context.badExpressionArgument`) and a `SeqType` is a different bridge, so both are left alone.
      */
     private fun narrowArgumentToExpression(
         mv: LocalVariablesSorter,
         jvmSymbol: JvmMethod,
         index: Int,
-        argType: Atom?
+        argType: Atom?,
+        call: Expression,
     ) {
         if (!jvmSymbol.isParameterExpressionType(index)) return
         if (argType == GroundedType.EXPRESSION) return
         if (argType is SeqType) return
         if (argType is GroundedType && argType.isGroundedValue()) return
-        mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
+        val expression = "net/singularity/jetta/compiler/frontend/ir/Expression"
+        val ok = Label()
+        val done = Label()
+        mv.visitInsn(Opcodes.DUP)
+        mv.visitTypeInsn(Opcodes.INSTANCEOF, expression)
+        mv.visitJumpInsn(Opcodes.IFNE, ok)
+        values.emitQuote(mv, call, typeCheck = false)
+        emitLoadInt(index + 1)
+        mv.visitMethodInsn(
+            Opcodes.INVOKESTATIC, RuntimeNames.TYPE_CHECKS, "expressionArgument",
+            "(Ljava/lang/Object;L$expression;I)L$expression;", false,
+        )
+        mv.visitJumpInsn(Opcodes.GOTO, done)
+        mv.visitLabel(ok)
+        mv.visitTypeInsn(Opcodes.CHECKCAST, expression)
+        mv.visitLabel(done)
     }
 
     /**
@@ -132,11 +152,13 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
         mv: LocalVariablesSorter,
         primary: JvmMethod,
         alternatives: List<JvmMethod>,
+        functionName: String,
         arguments: List<Atom>,
     ) {
+        val call = Expression(listOf(Symbol(functionName)) + arguments)
         val paramTypes = Type.getArgumentTypes(primary.descriptor)
         val argSlots = arguments.mapIndexed { index, arg ->
-            emitArgument(mv, primary, index, arg)
+            emitArgument(mv, primary, index, arg, call)
             val type = paramTypes[index]
             val slot = mv.newLocal(type)
             mv.visitVarInsn(type.getOpcode(Opcodes.ISTORE), slot)

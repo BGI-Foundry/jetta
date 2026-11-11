@@ -62,7 +62,9 @@ internal class TypeInferrer(
                             when (arg) {
                                 is Variable -> {
                                     // TODO: check previous value
-                                    scope.data[arg.name] = type
+                                    // A meta-type is a check where the value arrives, not an
+                                    // inference: `(= (f $n) (next $n))` takes any `$n`.
+                                    if (type != GroundedType.EXPRESSION) scope.data[arg.name] = type
                                 }
 
                                 is Grounded<*> -> {

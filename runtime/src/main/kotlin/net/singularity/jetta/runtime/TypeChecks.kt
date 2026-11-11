@@ -2,6 +2,9 @@ package net.singularity.jetta.runtime
 
 import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.Expression
+import net.singularity.jetta.compiler.frontend.ir.Grounded
+import net.singularity.jetta.compiler.frontend.ir.Symbol
+import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.functions.JettaCallSite
 import net.singularity.jetta.runtime.functions.TypeEngine
 
@@ -55,4 +58,30 @@ object TypeChecks {
     @JvmStatic
     fun typeCheckInert(expr: Expression): Expression =
         typeCheckError(expr) as? Expression ?: expr
+
+    /**
+     * An argument known only at run time arriving at a user function's `Expression` parameter
+     * [position] (1-based) of [call]. A grounded value is the reference's
+     * `(Error <call> (BadArgType <position> Expression <type>))`; the compiled slot cannot hold that
+     * term, so it ends the program as a top-level error would ([MettaError]). Inside `collapse`
+     * the reference would keep it as data — the one divergence. Anything else is cast as before.
+     */
+    @JvmStatic
+    fun expressionArgument(value: Any?, call: Expression, position: Int): Expression {
+        if (value is Expression) return value
+        val actual = when ((value.bare() as? Grounded<*>)?.value) {
+            is Number -> "Number"
+            is String -> "String"
+            is Boolean -> "Bool"
+            else -> return value as Expression
+        }
+        val atoms = call.atoms.toMutableList()
+        atoms[position] = value.bare() as Grounded<*>
+        throw MettaError(
+            Expression(
+                Symbol(Errors.ERROR), Expression(atoms),
+                Expression(Symbol("BadArgType"), Grounded(position), Symbol("Expression"), Symbol(actual)),
+            )
+        )
+    }
 }
