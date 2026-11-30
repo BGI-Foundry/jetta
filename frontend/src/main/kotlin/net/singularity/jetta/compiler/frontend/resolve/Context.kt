@@ -49,7 +49,13 @@ class Context private constructor(
     private val mapSymbol = mapImpl?.let { ResolvedSymbol(it, null, false) }
     private val flatMapSymbol = flatMapImpl?.let { ResolvedSymbol(it, null, false) }
     private val matchPatterns = mutableSetOf<Expression>()
-    private val typeInferrer = TypeInferrer(symbols, messageCollector)
+    /**
+     * The `(== $param PATTERN)` tests of clause conds (see [markClausePatternTests]), by identity: a
+     * `==` a body writes over a variable is a value comparison, even when its right side has one.
+     */
+    private val clausePatternTests: MutableSet<Expression> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+
+    private val typeInferrer = TypeInferrer(symbols, messageCollector) { it in clausePatternTests }
 
     /**
      * Fork this resolved environment for JIT-eval. The durable symbol tables are shared
@@ -600,6 +606,7 @@ class Context private constructor(
 
             is Match -> {
                 atom.branches.forEach { branch ->
+                    branch.cond?.let(::markClausePatternTests)
                     if (branch.cond != null) resolveAtom(branch.cond!!, scope)
                     resolveAtom(branch.body, scope)
                 }
@@ -780,15 +787,23 @@ class Context private constructor(
                 Predefined.COND_EQ,
                 Predefined.COND_NEQ -> {
                     val (_, lhs, rhs) = expression.atoms
-                    resolveAtom(lhs, scope)
-                    resolveAtom(rhs, scope)
-                    // A numeric-vs-String mismatch is stamped ATOM, so codegen emits the
-                    // `(Error …)` atom instead of a Bool comparison.
-                    if (hasGroundedComparisonTypeError(lhs, rhs)) {
-                        expression.type = GroundedType.ATOM
-                    } else {
-                        propagateComparisonOperandType(lhs, rhs, scope)
+                    if (expression in clausePatternTests) {
+                        // A clause's pattern, matched structurally: the parameter is a term and
+                        // the pattern is data — `(g $x)` there is not a call of `g`.
+                        typeAsTerm(lhs as Variable, scope)
+                        resolveAsPattern(rhs, scope)
                         expression.type = GroundedType.BOOLEAN
+                    } else {
+                        resolveAtom(lhs, scope)
+                        resolveAtom(rhs, scope)
+                        // A numeric-vs-String mismatch is stamped ATOM, so codegen emits the
+                        // `(Error …)` atom instead of a Bool comparison.
+                        if (hasGroundedComparisonTypeError(lhs, rhs)) {
+                            expression.type = GroundedType.ATOM
+                        } else {
+                            propagateComparisonOperandType(lhs, rhs, scope)
+                            expression.type = GroundedType.BOOLEAN
+                        }
                     }
                 }
 
@@ -947,6 +962,29 @@ class Context private constructor(
 
     private fun resolveArguments(expression: Expression, scope: Scope) =
         expression.arguments().forEach { resolveAtom(it, scope) }
+
+    /** Records the structural pattern tests among the conjuncts of a clause [cond] (`mkCond`). */
+    private fun markClausePatternTests(cond: Expression) {
+        when (cond.atoms.firstOrNull().operatorName()) {
+            Predefined.AND -> cond.atoms.drop(1).forEach { (it as? Expression)?.let(::markClausePatternTests) }
+            Predefined.COND_EQ -> if (cond.atoms.size == 3 && comparesToPattern(cond.atoms[1], cond.atoms[2])) {
+                clausePatternTests += cond
+            }
+        }
+    }
+
+    /** A clause pattern as data: every sub-term typed Atom (a literal keeps its type), no call resolved. */
+    private fun resolveAsPattern(atom: Atom, scope: Scope) {
+        when (atom) {
+            is Expression -> {
+                atom.resolved = null
+                atom.type = GroundedType.ATOM
+                atom.atoms.forEach { resolveAsPattern(it, scope) }
+            }
+            is Grounded<*> -> resolveAtom(atom, scope)
+            else -> atom.type = GroundedType.ATOM
+        }
+    }
 
     /** An application left inert: typed Atom, its arguments still resolved. */
     private fun resolveAsData(expression: Expression, scope: Scope) {

@@ -15,6 +15,8 @@ import kotlin.collections.component2
 internal class TypeInferrer(
     private val symbols: SymbolTable,
     private val messageCollector: MessageCollector,
+    /** Whether a `==` is a clause cond's structural pattern test — see `Context.clausePatternTests`. */
+    private val isClausePatternTest: (Expression) -> Boolean = { false },
 ) {
     private val logger = Logger.getLogger(TypeInferrer::class.java)
 
@@ -119,15 +121,23 @@ internal class TypeInferrer(
                     val (_, lhs, rhs) = expression.atoms
                     inferType(lhs, scope)
                     inferType(rhs, scope)
-                    // Propagate a known side's type to an unknown side: `(== $v 5)` infers
-                    // `$v: Int`.
-                    if (lhs.type != null && rhs.type == null) {
-                        rhs.type = lhs.type
-                        if (rhs is Variable) scope.data[rhs.name] = lhs.type!!
-                    }
-                    if (lhs.type == null && rhs.type != null) {
-                        lhs.type = rhs.type
-                        if (lhs is Variable) scope.data[lhs.name] = rhs.type!!
+                    // A clause's PATTERN test, matched structurally (`(== $var0 (S $x))`, see
+                    // OperatorEmitter): the parameter is a term whatever another clause's literal
+                    // (`(f 0)`) or the pattern's head (`(g $x)`, a function of Int) would make it,
+                    // so it is an Atom and nothing propagates.
+                    if (isClausePatternTest(expression)) {
+                        typeAsTerm(lhs as Variable, scope)
+                    } else {
+                        // Propagate a known side's type to an unknown side: `(== $v 5)` infers
+                        // `$v: Int`.
+                        if (lhs.type != null && rhs.type == null) {
+                            rhs.type = lhs.type
+                            if (rhs is Variable) scope.data[rhs.name] = lhs.type!!
+                        }
+                        if (lhs.type == null && rhs.type != null) {
+                            lhs.type = rhs.type
+                            if (lhs is Variable) scope.data[lhs.name] = rhs.type!!
+                        }
                     }
                     expression.type = GroundedType.BOOLEAN
                 }
@@ -200,4 +210,18 @@ internal class TypeInferrer(
     }
 
     private fun ResolvedSymbol.paramTypes(): List<Atom> = arrowType().types.dropLast(1)
+}
+
+/**
+ * Whether a clause cond's `(== lhs rhs)` tests a parameter against a PATTERN — a right side with a
+ * variable in it that is not a `quote`, matched structurally (`(== $var0 (S $x))`, see
+ * `OperatorEmitter`). Only asked of clause conds: in a body the same shape compares values.
+ */
+internal fun comparesToPattern(lhs: Atom, rhs: Atom): Boolean =
+    lhs is Variable && rhs is Expression && rhs.hasVariable() && !rhs.atoms.firstOrNull().isQuoteHead()
+
+/** Types [variable] `Atom` in [scope], the representation a structural match reads. */
+internal fun typeAsTerm(variable: Variable, scope: Scope) {
+    variable.type = GroundedType.ATOM
+    scope.data[variable.name] = GroundedType.ATOM
 }
