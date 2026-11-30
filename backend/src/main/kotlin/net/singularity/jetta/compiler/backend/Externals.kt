@@ -188,6 +188,10 @@ private val EXTERNALS: List<Builtin> = buildList {
     // space-scoped and full-interpreter flavours; their extra arguments (the space, and for `metta`
     // the expected type) are accepted for reference compatibility.
     add(Builtin(RuntimeNames.JETTA_JIT, "eval", fn(ANY, ATOMS), impure = true))
+    // `__eval-step`: `eval` of a rule-defined application as ONE rewrite (JettaJit.`__eval-step`).
+    // The application is inert — passed as written, its arguments unevaluated and unchecked: the
+    // reference's `eval` does not type-check (`(eval (num a))` with a Number param answers `a`).
+    add(Builtin(RuntimeNames.JETTA_JIT, Predefined.EVAL_STEP, fn(ATOM, ATOMS), inert = setOf(0), impure = true))
     add(Builtin(RuntimeNames.JETTA_JIT, "evalc", fn(ANY, ANY, ATOMS), impure = true))
     add(Builtin(RuntimeNames.JETTA_JIT, "metta", fn(ANY, ANY, ANY, ATOMS), impure = true))
     add(

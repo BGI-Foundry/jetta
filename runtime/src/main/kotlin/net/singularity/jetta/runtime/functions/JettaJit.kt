@@ -72,6 +72,21 @@ object JettaJit {
     }
 
     /**
+     * Minimal MeTTa's `eval` of an application of a rule-defined function: ONE rewrite, its answer
+     * left as data — `(eval (ff))` with `(= (ff) (gg))` answers `(gg)`. The compiler routes a source
+     * `(eval (f …))` here when every rule of `f` in the file is ordinary (no minimal-MeTTa step in
+     * its body), passing the application inert: its arguments are neither evaluated nor
+     * type-checked. The rewrite is the space's answer to `(= call $r)`, so a rule added at run time
+     * takes part. No rule unifies: the reference keeps `(eval call)` as it stands.
+     */
+    @JvmStatic
+    fun `__eval-step`(call: Atom): List<Atom> {
+        val bodies = Evaluator.ruleBodies(JettaProgram.currentSpaceName() ?: JettaProgram.selfSpaceName, call)
+        if (bodies.isEmpty()) return listOf(Expression(listOf(Symbol(Predefined.EVAL), call)))
+        return bodies.map { if (it is BoundAtom) it.atom else it }
+    }
+
+    /**
      * `evalc <atom> <space>` — the reference's space-scoped `eval`. The space argument is
      * ignored: [eval] runs against the current program, i.e. `&self`; another space is not
      * supported.

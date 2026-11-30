@@ -39,6 +39,10 @@ object Predefined {
     const val FORCE = "__force"
     /** A call to a head whose only rule is added to the space at run time — `FunctionRewriter.dynamicHeads`. */
     const val REDUCE = "__reduce"
+    /** Minimal MeTTa's one-step `eval`. */
+    const val EVAL = "eval"
+    /** `eval` of a rule-defined application, taken as ONE rewrite — `FunctionRewriter.steppedEvalHeads`. */
+    const val EVAL_STEP = "__eval-step"
     /** `superpose` over an EVALUATED argument — the union `FunctionRewriter.unionSuperpose` builds. */
     const val SUPERPOSE_VALUE = "__superpose"
 

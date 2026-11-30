@@ -108,6 +108,8 @@ class MinimalMettaPrimitivesTest : EmitterTestBase() {
      * wherever it reduces, so there is no step left to take. This is the reference stdlib's shape
      * everywhere (`(eval (get-metatype $atom))`), and each such call used to reach the JIT as a
      * result `List` against a parameter typed `Atom`, storing a List into an `Atom[]`.
+     * `eval` of a rule-defined function is the other case: ONE rewrite, answered as data
+     * (metta-repl: `(eval (twice 21))` → `(* 21 2)`).
      */
     @Test
     fun `eval of an already evaluated argument is the identity`() {
@@ -116,7 +118,7 @@ class MinimalMettaPrimitivesTest : EmitterTestBase() {
             """
             (: twice (-> Int Int))
             (= (twice _n) (* _n 2))
-            !(assertEqual (eval (twice 21)) 42)
+            !(assertEqualToResult (eval (twice 21)) ((* 21 2)))
             !(assertEqual (eval (get-metatype (Foo Bar))) Expression)
             """.trimIndent().d()
         )

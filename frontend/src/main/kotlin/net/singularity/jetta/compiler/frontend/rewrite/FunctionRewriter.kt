@@ -94,6 +94,9 @@ class FunctionRewriter(
     /** Heads this file defines by a top-level `=` rule — see [ruleHeads]. */
     private var declaredHeads = emptySet<String>()
 
+    /** Heads whose `(eval (h …))` is taken as ONE rewrite — see [steppedEvalHeads]. */
+    private var steppedHeads = emptySet<String>()
+
     /** Depth of positions whose content is DATA — a rule's text, an inert argument, a pattern. */
     private var dataDepth = 0
 
@@ -102,6 +105,7 @@ class FunctionRewriter(
         val heads = ruleHeads(code, isReducibleName)
         declaredHeads = heads.declared
         dynamicHeads = if (isReducibleName(Predefined.REDUCE)) heads.dynamic else emptySet()
+        steppedHeads = if (isReducibleName(Predefined.EVAL_STEP)) steppedEvalHeads(code) else emptySet()
         code.forEach {
             when (it) {
                 is Expression -> rewriteTopLevelExpression(it)
@@ -112,6 +116,29 @@ class FunctionRewriter(
         val functions = mkFunctions()
         val mainPart = if (runs.isNotEmpty()) mkMain() else listOf()
         return ParsedSource(source.filename, functions + mainPart)
+    }
+
+    /**
+     * Heads `h` for which `(eval (h …))` is compiled as minimal MeTTa's ONE rewrite (`__eval-step`):
+     * `(eval (ff))` with `(= (ff) (gg))` answers `(gg)`, not what `(gg)` reduces to, and the
+     * arguments are substituted unevaluated (`(eval (g (h)))` → `(* (h) 3)`). The decision is
+     * static: every top-level rule of `h` in this file is ordinary, i.e. no minimal-MeTTa step
+     * (`function`, `chain`, `eval`, …) in its body. A body built of those is still run to a value,
+     * as `function`/`chain`/`return` are compiled — the divergence that remains (h13). A head a
+     * builtin shadows keeps its builtin.
+     */
+    private fun steppedEvalHeads(code: List<Atom>): Set<String> {
+        val ordinary = mutableMapOf<String, Boolean>()
+        for (form in code) {
+            val rule = form as? Expression ?: continue
+            if ((rule.atoms.firstOrNull() as? Special)?.value != Predefined.PATTERN || rule.atoms.size != 3) continue
+            val lhs = rule.atoms[1] as? Expression ?: continue
+            val name = lhs.headName() ?: continue
+            val plain = !isShadowedByRuntime(name, lhs.atoms.size - 1) &&
+                !rule.atoms[2].anyInExpressions { it is Symbol && it.name in MINIMAL_METTA_STEPS }
+            ordinary[name] = ordinary.getOrDefault(name, true) && plain
+        }
+        return ordinary.filterValues { it }.keys
     }
 
     /** Argument positions of [expression] whose content is data, not a call — see [dynamicHeads]. */
@@ -469,6 +496,11 @@ class FunctionRewriter(
             return Expression(PredefinedAtoms.QUOTE, expression, position = expression.position)
         }
         if (func is Symbol && func.name == "match") return matchTemplates.rewriteMatchCall(expression)
+        if (func is Symbol && func.name == EVAL_KEYWORD && expression.atoms.size == 2 &&
+            expression.atoms[1].headName() in steppedHeads
+        ) {
+            return Expression(Symbol(Predefined.EVAL_STEP, position = func.position), expression.atoms[1], position = expression.position)
+        }
         // `(chain X $v T)` binds $v to the value of X and yields T, so it is rewritten onto `let`.
         // Divergence: hyperon's `chain` takes ONE reduction step, `let` evaluates fully; the
         // answers differ only for a program relying on stepwise control.
