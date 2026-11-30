@@ -102,6 +102,26 @@ class ExpressionHeadReductionTest : EmitterTestBase() {
     }
 
     /**
+     * A curried application is code inside an assertion too: `assertEqualToResult` quoted an
+     * Expression-headed actual as symbolic data, so `((adder 1) 2)` was compared unreduced
+     * (metta-repl: 3; tests/hyperon/h25).
+     */
+    @Test
+    fun `a curried application inside an assertion reduces`() {
+        run(
+            "CurryInAssert",
+            """
+            (: adder (-> Number (-> Number Number)))
+            (= ((adder ~x) ~y) (+ ~x ~y))
+            !(assertEqualToResult ((adder 1) 2) (3))
+            !(assertEqual 2 ((adder 1) 1))
+            !(assertEqualToResult ((adder 2) (superpose (1 2))) (3 4))
+            !(assertEqualToResult (adder 1) ((adder 1)))
+            """.trimIndent().v()
+        )
+    }
+
+    /**
      * The opposite shape, which the same codegen branch decides: a DATA tuple whose head and
      * elements are side-effecting calls. Evaluating the head is what makes its effect happen —
      * quoting it dropped the first write and the tuple came out `(2)`.

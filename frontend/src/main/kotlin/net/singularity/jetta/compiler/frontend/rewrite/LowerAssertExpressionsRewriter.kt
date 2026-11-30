@@ -101,13 +101,23 @@ class LowerAssertExpressionsRewriter : Rewriter {
         )
     }
 
+    /** The atom at the bottom of a chain of expression heads: `adder` for `(adder 1)` in `((adder 1) 2)`. */
+    private fun innermostHead(atom: Atom): Atom? {
+        var a: Atom = atom
+        while (a is Expression) a = a.atoms.firstOrNull() ?: return null
+        return a
+    }
+
     private fun shouldQuoteAsSymbolicData(expression: Expression): Boolean {
         if (expression.atoms.isEmpty()) return true
 
         return when (val head = expression.atoms[0]) {
-            // An Expression head is normally symbolic data (`((mortal Plato) proven-by …)`),
-            // except an applied lambda — what `(let …)` desugars to — which is code.
-            is Expression -> head.atoms.firstOrNull() !is Lambda
+            // An Expression head is symbolic data (`((5 (+ 5 1)))`), except two forms of code: an
+            // applied lambda, what `(let …)` desugars to; and a curried application
+            // `((adder 1) 2)`, a chain of heads ending in a symbol, which codegen dispatches
+            // through the space — a rule `(= ((adder $x) $y) …)` rewrites it, and a term no rule
+            // matches (`((mortal Plato) proven-by …)`) comes back as written.
+            is Expression -> head.atoms.firstOrNull() !is Lambda && innermostHead(head) !is Symbol
             is Symbol -> expression.resolved == null
             else -> false
         }
