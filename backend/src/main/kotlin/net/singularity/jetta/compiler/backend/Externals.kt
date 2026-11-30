@@ -64,8 +64,9 @@ private val EXTERNALS: List<Builtin> = buildList {
     // The reference name, bang included. Answers the unit atom, not void: the reference stdlib
     // sequences prints as `(let () (println! …) NEXT)`, which needs a value.
     add(Builtin(RuntimeNames.IO, "println!", fn(ANY, ATOM), impure = true))
-    add(Builtin(RuntimeNames.ASSERTIONS, "assertEqual", fn(ANY, ANY, GroundedType.UNIT), impure = true))
-    add(Builtin(RuntimeNames.ASSERTIONS, "assertEqualToResult", fn(ANY, ANY, GroundedType.UNIT), terms = setOf(1), impure = true))
+    // Both answer the unit atom `()`, as `println!` does: a void call could not be a value.
+    add(Builtin(RuntimeNames.ASSERTIONS, "assertEqual", fn(ANY, ANY, ATOM), impure = true))
+    add(Builtin(RuntimeNames.ASSERTIONS, "assertEqualToResult", fn(ANY, ANY, ATOM), terms = setOf(1), impure = true))
     // The `_assert-results-are-*` family: the grounded comparison every `assertEqual*` in hyperon's
     // `stdlib.metta` is built on (as in the reference's `stdlib/debug.rs`). Both result bags are ANY:
     // they arrive as result `List`s, not Atoms. The assert term is inert: it is the caller's own

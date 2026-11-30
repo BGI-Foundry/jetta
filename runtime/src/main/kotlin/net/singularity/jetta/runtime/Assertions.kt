@@ -87,8 +87,9 @@ object Assertions {
     private fun bagsEqual(a: List<Any?>, b: List<Any?>): Boolean =
         a.size == b.size && a.groupingBy { it }.eachCount() == b.groupingBy { it }.eachCount()
 
+    /** Answers the unit atom `()`, as the reference does, so the call is a value like any other. */
     @JvmStatic
-    fun assertEqual(actual: Any?, expected: Any?) {
+    fun assertEqual(actual: Any?, expected: Any?): Atom {
         // Both sides are bags of results: a scalar `Plato` is the singleton bag, so it equals a
         // multivalued `[Plato]`.
         val actualBag = normalizeActualResults(actual)
@@ -105,10 +106,12 @@ object Assertions {
                 }
             )
         }
+        return JettaProgram.UNIT_ATOM
     }
 
+    /** Answers the unit atom `()`, like [assertEqual]. */
     @JvmStatic
-    fun assertEqualToResult(actual: Any?, expected: Any?) {
+    fun assertEqualToResult(actual: Any?, expected: Any?): Atom {
         val normalizedActual = normalizeActualResults(actual)
         val normalizedExpected = decodeExpectedResults(expected)
         if (!bagsEqual(normalizedActual, normalizedExpected)) {
@@ -122,6 +125,7 @@ object Assertions {
                 }
             )
         }
+        return JettaProgram.UNIT_ATOM
     }
 
     // --- the `_assert-results-are-*` family -----------------------------------------------
