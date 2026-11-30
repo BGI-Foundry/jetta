@@ -52,6 +52,15 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
      *  Bool goes through isTruthy, which accepts a `True`/`False` Symbol or a Grounded<Boolean>;
      *  numbers are unwrapped. */
     private fun coerceComparisonOperand(mv: MethodVisitor, actual: Atom?, target: GroundedType) {
+        // An integer beside a Double: `(> 1.5 1)` compares as doubles.
+        if (target == GroundedType.DOUBLE && actual == GroundedType.INT) {
+            mv.visitInsn(Opcodes.I2D)
+            return
+        }
+        if (target == GroundedType.DOUBLE && actual == GroundedType.LONG) {
+            mv.visitInsn(Opcodes.L2D)
+            return
+        }
         if (actual == GroundedType.ATOM || actual == GroundedType.ANY) {
             if (target == GroundedType.BOOLEAN) {
                 mv.visitMethodInsn(
@@ -139,7 +148,10 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
             emitAtom(mv, right, null, false)
             coerceComparisonOperand(mv, stackShapeType(right), GroundedType.DOUBLE)
 
-            mv.visitInsn(Opcodes.DCMPG)
+            // NaN compares false under every ordering: DCMPG answers 1 for it, which `>`/`>=`
+            // would take as true, so those use DCMPL (-1). `<`/`<=` and `==`/`!=` are right with
+            // DCMPG.
+            mv.visitInsn(if (branchOpcode == Opcodes.IFGT || branchOpcode == Opcodes.IFGE) Opcodes.DCMPL else Opcodes.DCMPG)
             mv.visitJumpInsn(branchOpcode, labelTrue)
 
             mv.visitInsn(Opcodes.ICONST_0)
@@ -369,6 +381,7 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
             Predefined.MINUS -> Opcodes.DSUB
             Predefined.TIMES -> Opcodes.DMUL
             Predefined.DIVIDE -> Opcodes.DDIV
+            Predefined.MOD -> Opcodes.DREM
             else -> TODO("Not implemented $op over $type")
         }
         else -> TODO("Not implemented $op over $type")

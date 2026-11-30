@@ -11,7 +11,7 @@ import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
  */
 internal fun inferArithmeticOperandTypes(op: String, operands: List<Atom>, scope: Scope) {
     val numeric = when {
-        op == Predefined.DIV || op == Predefined.MOD -> GroundedType.INT
+        op == Predefined.DIV -> GroundedType.INT
         operands.any { it.type == GroundedType.DOUBLE } -> GroundedType.DOUBLE
         else -> GroundedType.INT
     }

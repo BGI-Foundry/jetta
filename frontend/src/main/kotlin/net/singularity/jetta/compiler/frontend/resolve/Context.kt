@@ -847,7 +847,11 @@ class Context private constructor(
                 Predefined.DIV, Predefined.MOD -> {
                     resolveArguments(expression, scope)
                     inferArithmeticOperandTypes(atom.value, expression.arguments(), scope)
-                    expression.type = GroundedType.INT
+                    // `div` is integer division; `%`/`mod` is a remainder in the operands' kind:
+                    // `(% 7.5 2)` is 1.5, as the reference answers.
+                    expression.type =
+                        if (atom.value == Predefined.MOD && expression.arguments().any { it.type == GroundedType.DOUBLE }) GroundedType.DOUBLE
+                        else GroundedType.INT
                 }
 
                 Predefined.RUN_SEQ -> {
