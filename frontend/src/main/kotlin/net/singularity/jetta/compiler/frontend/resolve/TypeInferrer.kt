@@ -158,6 +158,14 @@ internal class TypeInferrer(
                     expression.type = GroundedType.ATOM
                 }
 
+                // `(= …)`, `(: …)`, `(@ …)`, `(-> …)` in a rule body are terms: `(= (mk $x) (= (q $x) done))`
+                // answers the rule `(= (q 1) done)` for `(mk 1)`. Codegen dispatches a binary `=`
+                // (a reflective rule may rewrite it) and quotes the others.
+                Predefined.PATTERN, Predefined.TYPE, Predefined.ANNOTATION, Predefined.ARROW -> {
+                    expression.arguments().forEach { inferType(it, scope) }
+                    expression.type = GroundedType.ATOM
+                }
+
                 else -> TODO("atom=$atom")
             }
 

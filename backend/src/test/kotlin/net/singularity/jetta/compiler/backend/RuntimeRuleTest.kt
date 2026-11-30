@@ -82,6 +82,23 @@ class RuntimeRuleTest : EmitterTestBase() {
         """.trimIndent()
     )
 
+    /**
+     * A rule body that builds a rule or a type declaration answers it as a term; the type
+     * inferrer had no case for `=`/`:` there and stopped on a TODO (metta-repl; tests/hyperon/h27).
+     */
+    @Test
+    fun `a rule form in a body is a term`() = run(
+        "RuntimeRuleFormInBody",
+        $$"""
+            (= (mk $x) (= (q $x) done))
+            (= (ty $x) (: $x Number))
+            !(assertEqualToResult (mk 1) ((= (q 1) done)))
+            !(assertEqualToResult (ty a) ((: a Number)))
+            !(add-atom &self (mk 2))
+            !(assertEqualToResult (q 2) ((q 2)))
+        """.trimIndent()
+    )
+
     /** A `(= (h …) $x)` in a `match` pattern is a query, not a rule: `h` stays data. */
     @Test
     fun `an equality pattern in a match does not make its head runtime-called`() = run(
