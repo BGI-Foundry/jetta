@@ -366,6 +366,18 @@ class ParserTest : BaseFrontendTest() {
     }
 
     @Test
+    fun `parse the turnstile as a symbol`() {
+        // `|-` heads PLN's inference rules (corpus plntest). `|` started no token at all, so the
+        // rule head was dropped with a token recognition error. `|->` stays the lambda keyword.
+        val program = justParse("(|- (a b))")
+        val expr = program.code[0] as Expression
+        assertEquals("|-", (expr.atoms[0] as Symbol).name)
+        assertEquals("||", ((justParse("(|| a)").code[0] as Expression).atoms[0] as Symbol).name)
+        val lambda = (justParse("(|-> (\$v) \$v)").code[0] as Expression).atoms[0]
+        assertTrue(lambda !is Symbol, "`|->` is not an identifier")
+    }
+
+    @Test
     fun `single colon stays a type annotation`() {
         // Critical: extending IDENT to accept `::` must not break the bare `:`
         // type-annotation form. ANTLR's longest-match keeps a lone `:` as the
