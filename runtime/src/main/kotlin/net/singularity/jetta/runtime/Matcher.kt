@@ -202,7 +202,7 @@ object Matcher {
         return when (pattern) {
             is Variable -> true
             is Symbol -> candidate is Symbol && candidate.name == pattern.name
-            is Grounded<*> -> candidate is Grounded<*> && candidate.value == pattern.value
+            is Grounded<*> -> candidate is Grounded<*> && candidate == pattern
             is Expression -> {
                 if (candidate !is Expression) return false
                 if (candidate.atoms.size != pattern.atoms.size) return false

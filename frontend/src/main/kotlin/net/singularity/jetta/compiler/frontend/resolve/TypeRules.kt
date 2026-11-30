@@ -3,17 +3,22 @@ package net.singularity.jetta.compiler.frontend.resolve
 import net.singularity.jetta.compiler.frontend.ir.*
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 
+/** The kind arithmetic over [operands] computes in: Double over Long over Int, as hyperon promotes. */
+internal fun widestNumericType(operands: List<Atom>): GroundedType = when {
+    operands.any { it.type == GroundedType.DOUBLE } -> GroundedType.DOUBLE
+    operands.any { it.type == GroundedType.LONG } -> GroundedType.LONG
+    else -> GroundedType.INT
+}
+
 /**
  * Pin still-untyped variable operands of arithmetic to a numeric type, so an untyped
- * `(+ $x $x)` infers `$x: Int`. `+ - *` are Int unless a sibling is Double; `div`/`mod` are
- * Int. Both `.type` and `scope.data` are written, so `Context.refineFunctionArrowTypes` can lift the
- * type onto the parameter.
+ * `(+ $x $x)` infers `$x: Int`. `+ - *` and `%` take the widest sibling's kind
+ * ([widestNumericType]); `div` is Int or Long. Both `.type` and `scope.data` are written, so
+ * `Context.refineFunctionArrowTypes` can lift the type onto the parameter.
  */
 internal fun inferArithmeticOperandTypes(op: String, operands: List<Atom>, scope: Scope) {
-    val numeric = when {
-        op == Predefined.DIV -> GroundedType.INT
-        operands.any { it.type == GroundedType.DOUBLE } -> GroundedType.DOUBLE
-        else -> GroundedType.INT
+    val numeric = widestNumericType(operands).let {
+        if (op == Predefined.DIV && it == GroundedType.DOUBLE) GroundedType.INT else it
     }
     operands.forEach {
         if (it is Variable && it.type == null) {

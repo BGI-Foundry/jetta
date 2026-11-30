@@ -20,6 +20,7 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
         // structurally. An Atom-typed call (`(== (foo) 5)`) still yields a number.
         isInertArithmetic(left) || isInertArithmetic(right) -> null
         left.type == GroundedType.DOUBLE || right.type == GroundedType.DOUBLE -> GroundedType.DOUBLE
+        left.type == GroundedType.LONG || right.type == GroundedType.LONG -> GroundedType.LONG
         left.type == GroundedType.INT || right.type == GroundedType.INT -> GroundedType.INT
         left.type == GroundedType.BOOLEAN || right.type == GroundedType.BOOLEAN -> GroundedType.BOOLEAN
         else -> null
@@ -59,6 +60,11 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
         }
         if (target == GroundedType.DOUBLE && actual == GroundedType.LONG) {
             mv.visitInsn(Opcodes.L2D)
+            return
+        }
+        // An int beside a long: `(== 3 3L)` compares as longs.
+        if (target == GroundedType.LONG && actual == GroundedType.INT) {
+            mv.visitInsn(Opcodes.I2L)
             return
         }
         if (actual == GroundedType.ATOM || actual == GroundedType.ANY) {
@@ -140,18 +146,25 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
             mv.visitJumpInsn(Opcodes.GOTO, exit)
         }
 
-        fun emitDoubleCompare(left: Atom, right: Atom, branchOpcode: Int) {
+        /** A two-slot comparison ([type] is DOUBLE or LONG): `xCMP` to -1/0/1, then [branchOpcode] on it. */
+        fun emitWideCompare(left: Atom, right: Atom, branchOpcode: Int, type: GroundedType) {
             val labelTrue = Label()
 
             emitAtom(mv, left, null, false)
-            coerceComparisonOperand(mv, stackShapeType(left), GroundedType.DOUBLE)
+            coerceComparisonOperand(mv, stackShapeType(left), type)
             emitAtom(mv, right, null, false)
-            coerceComparisonOperand(mv, stackShapeType(right), GroundedType.DOUBLE)
+            coerceComparisonOperand(mv, stackShapeType(right), type)
 
             // NaN compares false under every ordering: DCMPG answers 1 for it, which `>`/`>=`
             // would take as true, so those use DCMPL (-1). `<`/`<=` and `==`/`!=` are right with
             // DCMPG.
-            mv.visitInsn(if (branchOpcode == Opcodes.IFGT || branchOpcode == Opcodes.IFGE) Opcodes.DCMPL else Opcodes.DCMPG)
+            mv.visitInsn(
+                when {
+                    type == GroundedType.LONG -> Opcodes.LCMP
+                    branchOpcode == Opcodes.IFGT || branchOpcode == Opcodes.IFGE -> Opcodes.DCMPL
+                    else -> Opcodes.DCMPG
+                }
+            )
             mv.visitJumpInsn(branchOpcode, labelTrue)
 
             mv.visitInsn(Opcodes.ICONST_0)
@@ -215,8 +228,8 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
 
                     Predefined.COND_EQ -> {
                         val cmp = numericCompareType(left, right!!)
-                        if (cmp == GroundedType.DOUBLE) {
-                            emitDoubleCompare(left, right, Opcodes.IFEQ)
+                        if (cmp == GroundedType.DOUBLE || cmp == GroundedType.LONG) {
+                            emitWideCompare(left, right, Opcodes.IFEQ, cmp)
                         } else if (cmp == GroundedType.INT || cmp == GroundedType.BOOLEAN) {
                             emitIntComparison(left, right, Opcodes.IF_ICMPNE, cmp)
                         } else {
@@ -244,8 +257,8 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
 
                     Predefined.COND_NEQ -> {
                         val cmp = numericCompareType(left, right!!)
-                        if (cmp == GroundedType.DOUBLE) {
-                            emitDoubleCompare(left, right, Opcodes.IFNE)
+                        if (cmp == GroundedType.DOUBLE || cmp == GroundedType.LONG) {
+                            emitWideCompare(left, right, Opcodes.IFNE, cmp)
                         } else if (cmp == GroundedType.INT || cmp == GroundedType.BOOLEAN) {
                             emitIntComparison(left, right, Opcodes.IF_ICMPEQ, cmp)
                         } else {
@@ -259,9 +272,11 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
                     }
 
                     Predefined.COND_GT, Predefined.COND_LT, Predefined.COND_GE, Predefined.COND_LE -> {
-                        val (doubleJump, intInverseJump) = ORDERING_JUMPS.getValue((op as Special).value)
+                        val (wideJump, intInverseJump) = ORDERING_JUMPS.getValue((op as Special).value)
                         if (orderingUsesDouble(left, right!!)) {
-                            emitDoubleCompare(left, right, doubleJump)
+                            emitWideCompare(left, right, wideJump, GroundedType.DOUBLE)
+                        } else if (numericCompareType(left, right) == GroundedType.LONG) {
+                            emitWideCompare(left, right, wideJump, GroundedType.LONG)
                         } else {
                             emitIntComparison(left, right, intInverseJump)
                         }
@@ -331,6 +346,14 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
             mv.visitInsn(Opcodes.I2D)
             return
         }
+        if (type == GroundedType.INT && requiredType == GroundedType.LONG) {
+            mv.visitInsn(Opcodes.I2L)
+            return
+        }
+        if (type == GroundedType.LONG && requiredType == GroundedType.DOUBLE) {
+            mv.visitInsn(Opcodes.L2D)
+            return
+        }
         // Arithmetic over an Atom-valued operand (`(+ (foo) (bar))`): unwrap it to the number.
         if ((type == GroundedType.ATOM || type == GroundedType.ANY) &&
             requiredType is GroundedType && requiredType.isGroundedValue()
@@ -376,6 +399,14 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
             Predefined.MOD -> Opcodes.IREM
             else -> TODO("Not implemented $op over $type")
         }
+        GroundedType.LONG -> when (op) {
+            Predefined.PLUS -> Opcodes.LADD
+            Predefined.MINUS -> Opcodes.LSUB
+            Predefined.TIMES -> Opcodes.LMUL
+            Predefined.DIV -> Opcodes.LDIV
+            Predefined.MOD -> Opcodes.LREM
+            else -> TODO("Not implemented $op over $type")
+        }
         GroundedType.DOUBLE -> when (op) {
             Predefined.PLUS -> Opcodes.DADD
             Predefined.MINUS -> Opcodes.DSUB
@@ -388,7 +419,7 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
     }
 
     companion object {
-        /** Per ordering operator: the jump taken when a DOUBLE comparison holds, and when an INT one fails. */
+        /** Per ordering operator: the jump taken when a DOUBLE/LONG comparison holds, and when an INT one fails. */
         private val ORDERING_JUMPS = mapOf(
             Predefined.COND_GT to (Opcodes.IFGT to Opcodes.IF_ICMPLE),
             Predefined.COND_LT to (Opcodes.IFLT to Opcodes.IF_ICMPGE),

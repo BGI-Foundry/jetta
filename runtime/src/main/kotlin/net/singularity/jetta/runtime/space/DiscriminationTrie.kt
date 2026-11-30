@@ -6,6 +6,8 @@ import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.groundedValueHash
+import net.singularity.jetta.compiler.frontend.ir.groundedValuesEqual
 
 /**
  * A discrimination trie (à la Vampire / CeTTa) over the store's atoms, maintained
@@ -42,7 +44,11 @@ internal class DiscriminationTrie {
     private sealed interface TKey
     private data class SymK(val name: String) : TKey
     private data class SpcK(val value: Any?) : TKey
-    private data class GndK(val value: Any?) : TKey
+    /** A grounded value keys like its `Grounded`: `3` and `3.0` are one key, as one Number. */
+    private class GndK(val value: Any?) : TKey {
+        override fun equals(other: Any?): Boolean = other is GndK && groundedValuesEqual(value, other.value)
+        override fun hashCode(): Int = groundedValueHash(value)
+    }
     private data class ExpK(val arity: Int) : TKey
 
     private class Node {

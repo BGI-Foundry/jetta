@@ -68,4 +68,45 @@ class MixedNumericTest : EmitterTestBase() {
             """.trimIndent()
         )
     }
+
+    /**
+     * An `int` beside a `long` was compared as two ints (`(== 3 3L)` failed verification), and
+     * arithmetic over a Long typed Int truncated. Comparisons widen with I2L and use LCMP;
+     * arithmetic computes in the widest operand kind.
+     */
+    @Test
+    fun `an integer meets a long by value`() {
+        run(
+            "LongMix",
+            """
+            !(assertEqualToResult (== 3 3L) (True))
+            !(assertEqualToResult (== 3L 3.0) (True))
+            !(assertEqualToResult (!= 3L 4) (True))
+            !(assertEqualToResult (< 3 4L) (True))
+            !(assertEqualToResult (> 3000000000L 3) (True))
+            !(assertEqualToResult (>= 2L 2.5) (False))
+            !(assertEqualToResult (+ 3 4L) (7))
+            !(assertEqualToResult (* 100000L 100000) (10000000000L))
+            !(assertEqualToResult (% 7L 2) (1))
+            !(assertEqualToResult (+ 1L 0.5) (1.5))
+            """.trimIndent()
+        )
+    }
+
+    /** A fact and a query holding one number in different kinds match, as one hyperon Number. */
+    @Test
+    fun `a query matches a fact holding the number in another kind`() {
+        run(
+            "MixedMatch",
+            """
+            (foo 3)
+            (baz 5L)
+            !(assertEqualToResult (match &self (foo 3L) ok) (ok))
+            !(assertEqualToResult (match &self (foo 3.0) ok) (ok))
+            !(assertEqualToResult (match &self (baz 5) ok) (ok))
+            !(assertEqualToResult (== (a 3) (a 3.0)) (True))
+            !(assertEqual 4L 4)
+            """.trimIndent()
+        )
+    }
 }

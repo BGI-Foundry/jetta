@@ -31,7 +31,8 @@ object AtomSetOps {
         is Symbol -> "S:" + v.name
         is Special -> "P:" + v.value
         is Variable -> "V:" + v.name
-        is Grounded<*> -> v.value
+        // The atom itself: a number keys by its promoted value, so `1` and `1.0` are one element.
+        is Grounded<*> -> v
         else -> v.toString()
     }
 

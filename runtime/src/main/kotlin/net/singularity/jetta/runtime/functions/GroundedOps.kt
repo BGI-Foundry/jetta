@@ -70,10 +70,22 @@ object GroundedOps {
     private inline fun compare(a: Any?, b: Any?, test: (Int) -> Boolean): Atom? {
         val x = num(a) ?: return null
         val y = num(b) ?: return null
-        return Symbol(if (test(x.toDouble().compareTo(y.toDouble()))) "True" else "False")
+        // Two integers compare exactly; a float promotes both, as hyperon's Number does.
+        // `compareTo` would order NaN and -0.0, so floats use the IEEE operators.
+        val c = if (!isDouble(x, y)) x.toLong().compareTo(y.toLong()) else {
+            val dx = x.toDouble()
+            val dy = y.toDouble()
+            when {
+                dx < dy -> -1
+                dx > dy -> 1
+                dx == dy -> 0
+                else -> return Symbol("False") // NaN: no ordering and not equal
+            }
+        }
+        return Symbol(if (test(c)) "True" else "False")
     }
 
-    private fun isDouble(a: Number, b: Number): Boolean = a is Double || b is Double
+    private fun isDouble(a: Number, b: Number): Boolean = a is Double || b is Double || a is Float || b is Float
 
     private fun num(value: Any?): Number? = when (val v = value.bare()) {
         is Number -> v

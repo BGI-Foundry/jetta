@@ -834,8 +834,7 @@ class Context private constructor(
                         expression.type = GroundedType.ATOM
                     } else {
                         inferArithmeticOperandTypes(atom.value, operands, scope)
-                        val hasDouble = operands.any { it.type == GroundedType.DOUBLE }
-                        expression.type = if (hasDouble) GroundedType.DOUBLE else GroundedType.INT
+                        expression.type = widestNumericType(operands)
                     }
                 }
 
@@ -849,9 +848,9 @@ class Context private constructor(
                     inferArithmeticOperandTypes(atom.value, expression.arguments(), scope)
                     // `div` is integer division; `%`/`mod` is a remainder in the operands' kind:
                     // `(% 7.5 2)` is 1.5, as the reference answers.
+                    val widest = widestNumericType(expression.arguments())
                     expression.type =
-                        if (atom.value == Predefined.MOD && expression.arguments().any { it.type == GroundedType.DOUBLE }) GroundedType.DOUBLE
-                        else GroundedType.INT
+                        if (widest == GroundedType.DOUBLE && atom.value == Predefined.DIV) GroundedType.INT else widest
                 }
 
                 Predefined.RUN_SEQ -> {

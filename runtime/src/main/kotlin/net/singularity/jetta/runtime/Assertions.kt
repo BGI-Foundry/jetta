@@ -6,6 +6,8 @@ import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.groundedValueHash
+import net.singularity.jetta.compiler.frontend.ir.groundedValuesEqual
 import net.singularity.jetta.compiler.frontend.ir.isQuoteForm
 
 object Assertions {
@@ -22,10 +24,18 @@ object Assertions {
      */
     private data class ExprKey(val atoms: List<Any?>)
 
+    /** A number compares as one hyperon `Number`: `3` equals `3.0` (see [groundedValuesEqual]). */
+    private class NumKey(val value: Number) {
+        override fun equals(other: Any?): Boolean = other is NumKey && groundedValuesEqual(value, other.value)
+        override fun hashCode(): Int = groundedValueHash(value)
+        override fun toString(): String = value.toString()
+    }
+
     private fun normalize(value: Any?): Any? =
         when (val value = States.deref(value)) {
             is BoundAtom -> normalize(value.atom)
-            is Grounded<*> -> value.value
+            is Grounded<*> -> normalize(value.value)
+            is Number -> NumKey(value)
             // Booleans: `Grounded<Boolean>`, raw Boolean and the symbols `True`/`False` all compare equal.
             is net.singularity.jetta.compiler.frontend.ir.Symbol -> when (value.name) {
                 "True" -> true

@@ -67,7 +67,7 @@ class IndexerImpl(val pattern: Expression) : Indexer {
                         // Space variable unifies with pattern grounded value
                     } else if (a !is Grounded<*>) {
                         return false
-                    } else if (a.value != atom.value) {
+                    } else if (a != atom) {
                         return false
                     }
                 }
@@ -209,7 +209,7 @@ class IndexerImpl(val pattern: Expression) : Indexer {
                         } else if (existing != patternSAtom) {
                             return false
                         }
-                    } else if (exprAtom !is Grounded<*> || exprAtom.value != patternAtom.value) {
+                    } else if (exprAtom !is Grounded<*> || exprAtom != patternAtom) {
                         return false
                     }
                 }

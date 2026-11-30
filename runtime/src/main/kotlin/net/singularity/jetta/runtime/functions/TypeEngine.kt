@@ -95,7 +95,7 @@ object TypeEngine {
             // A boolean is either a `Grounded<Boolean>` or the symbol `True`/`False` read back
             // from data; they are one value, as in `Assertions.normalize`.
             boolOf(a) != null && boolOf(b) != null -> boolOf(a) == boolOf(b)
-            a is Grounded<*> && b is Grounded<*> -> a.value == b.value
+            a is Grounded<*> && b is Grounded<*> -> a == b
             a is Grounded<*> || b is Grounded<*> -> false
             else -> nameOf(a) != null && nameOf(a) == nameOf(b) // Symbol/Special by text
         }
