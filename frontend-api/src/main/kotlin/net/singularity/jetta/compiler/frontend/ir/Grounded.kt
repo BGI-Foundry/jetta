@@ -43,6 +43,7 @@ private fun isFloating(v: Any?): Boolean = v is Double || v is Float
  * A primitive `==` the compiler emits still answers false for NaN.
  */
 fun groundedValuesEqual(a: Any?, b: Any?): Boolean {
+    if (a is Int && b is Int) return a == b // the common case, first
     if (a is Number && b is Number) {
         if (isIntegral(a) && isIntegral(b)) return a.toLong() == b.toLong()
         if ((isIntegral(a) || isFloating(a)) && (isIntegral(b) || isFloating(b))) {
@@ -54,12 +55,25 @@ fun groundedValuesEqual(a: Any?, b: Any?): Boolean {
     return a == b
 }
 
+/** Below this magnitude every integer is exactly a double, so an integral value has one hash. */
+private const val EXACT_IN_DOUBLE = 1L shl 53
+
 /**
- * A hash consistent with [groundedValuesEqual]: a number hashes by its `double` value, so
- * `3`, `3L` and `3.0` share one, and both zeros hash as `0.0`.
+ * A hash consistent with [groundedValuesEqual], so `3`, `3L` and `3.0` share one. An integral
+ * value below 2^53 hashes as its `long` (cheap for an `Int`, the hot case in the indices);
+ * anything else as its `double`, which is what such values are compared by. Both zeros are the
+ * long 0.
  */
-fun groundedValueHash(v: Any?): Int =
-    if (isIntegral(v) || isFloating(v)) {
+fun groundedValueHash(v: Any?): Int = when {
+    v is Int -> v.toLong().hashCode() // the long's hash, which is `Integer.hashCode` for v >= 0
+    isIntegral(v) -> {
+        val l = (v as Number).toLong()
+        if (l > -EXACT_IN_DOUBLE && l < EXACT_IN_DOUBLE) l.hashCode() else l.toDouble().hashCode()
+    }
+    isFloating(v) -> {
         val d = (v as Number).toDouble()
-        if (d == 0.0) 0 else d.hashCode()
-    } else v?.hashCode() ?: 0
+        if (d > -EXACT_IN_DOUBLE && d < EXACT_IN_DOUBLE && d == Math.rint(d)) d.toLong().hashCode()
+        else d.hashCode()
+    }
+    else -> v?.hashCode() ?: 0
+}

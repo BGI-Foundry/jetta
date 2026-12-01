@@ -33,6 +33,26 @@ class NumberEqualityTest {
         assertEquals(Grounded(Double.NaN), Grounded(Double.NaN))
     }
 
+    /** Equal values hash alike across kinds, also negative, at 2^53 and beyond, and at ±0. */
+    @Test
+    fun `equal numbers share a hash at every magnitude`() {
+        val big = 1L shl 53
+        val cases = listOf(
+            listOf<Any>(-1, -1L, -1.0),
+            listOf<Any>(Int.MIN_VALUE, Int.MIN_VALUE.toLong(), Int.MIN_VALUE.toDouble()),
+            listOf<Any>(big - 1, (big - 1).toDouble()),
+            listOf<Any>(big, big.toDouble()),
+            // 2^53+1 is not a double: it promotes to 2^53, so the two compare equal.
+            listOf<Any>(big + 1, (big + 1).toDouble()),
+            listOf<Any>(Long.MAX_VALUE, Long.MAX_VALUE.toDouble()),
+            listOf<Any>(0, 0L, 0.0, -0.0),
+        )
+        for (equal in cases) for (a in equal) for (b in equal) {
+            assertEquals(Grounded(a), Grounded(b), "$a ${a.javaClass.simpleName} vs $b ${b.javaClass.simpleName}")
+            assertEquals(Grounded(a).hashCode(), Grounded(b).hashCode(), "hash of $a vs $b")
+        }
+    }
+
     @Test
     fun `packed atoms compare like their grounded atoms`() {
         assertEquals<Any>(SGrounded(3), SGrounded(3.0))
