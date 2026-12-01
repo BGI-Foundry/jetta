@@ -461,7 +461,14 @@ class Context private constructor(
     /** Atom and Any are the dynamic top: anything is assignable to them (primitives are boxed). */
     private fun Atom.isDynamicTop(): Boolean = this == GroundedType.ANY || this == GroundedType.ATOM
 
-    private fun isAssignableFrom(left: Atom, right: Atom): Boolean = left.isDynamicTop() || left == right
+    private fun Atom.isNumericKind(): Boolean =
+        this == GroundedType.INT || this == GroundedType.LONG || this == GroundedType.DOUBLE
+
+    private fun isAssignableFrom(left: Atom, right: Atom): Boolean =
+        left.isDynamicTop() || left == right ||
+            // Every number is a `Number`, whatever its kind.
+            (left == GroundedType.NUMBER &&
+                (right == GroundedType.INT || right == GroundedType.LONG || right == GroundedType.DOUBLE))
 
     /**
      * Within an inert data constructor, resolve reducible sub-calls (applicative order)
@@ -521,6 +528,10 @@ class Context private constructor(
                         } else if (atom.type == GroundedType.ATOM) {
                             atom.type = suggestedType
                             scope.data[atom.name] = suggestedType
+                        } else if (atom.type == GroundedType.NUMBER && suggestedType.isNumericKind()) {
+                            // A number of unknown kind where a known kind is required: this use is
+                            // unwrapped to it (the parameter kind by caller, step 1c, removes these).
+                            atom.type = suggestedType
                         } else {
                             messageCollector.add(IncompatibleTypesMessage(suggestedType, atom.type!!, atom.position))
                         }
@@ -556,7 +567,10 @@ class Context private constructor(
                 if (atom.name == Predefined.SELF) {
                     return
                 }
-                if (suggestedType == GroundedType.ATOM || suggestedType == GroundedType.ANY) {
+                // A `Number` slot takes an untyped symbol too: `(inc foo)` answers `(+ foo 1)`.
+                if (suggestedType == GroundedType.ATOM || suggestedType == GroundedType.ANY ||
+                    suggestedType == GroundedType.NUMBER
+                ) {
                     atom.type = GroundedType.ATOM
                     return
                 }
@@ -643,7 +657,8 @@ class Context private constructor(
             if (arrowType.types[i] != GroundedType.EXPRESSION || arg is Expression) return@forEachIndexed
             val actual = when {
                 arg is Symbol && (arg.name == "True" || arg.name == "False") -> "Bool"
-                arg.type == GroundedType.INT || arg.type == GroundedType.LONG || arg.type == GroundedType.DOUBLE -> "Number"
+                arg.type == GroundedType.INT || arg.type == GroundedType.LONG || arg.type == GroundedType.DOUBLE ||
+                    arg.type == GroundedType.NUMBER -> "Number"
                 arg.type == GroundedType.STRING -> "String"
                 arg.type == GroundedType.BOOLEAN -> "Bool"
                 else -> return@forEachIndexed
@@ -840,7 +855,11 @@ class Context private constructor(
 
                 Predefined.DIVIDE -> {
                     resolveArguments(expression, scope)
-                    expression.type = GroundedType.DOUBLE
+                    // Over a number of unknown kind the runtime decides: two integers divide as
+                    // integers there, as in the reference.
+                    expression.type =
+                        if (expression.arguments().any { it.type == GroundedType.NUMBER }) GroundedType.NUMBER
+                        else GroundedType.DOUBLE
                 }
 
                 Predefined.DIV, Predefined.MOD -> {

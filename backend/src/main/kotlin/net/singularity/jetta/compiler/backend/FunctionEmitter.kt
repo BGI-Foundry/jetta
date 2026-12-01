@@ -177,9 +177,13 @@ class FunctionEmitter private constructor(private val context: EmitContext) : Em
                                 }
                             } else operators.emitArithmetics(mv, func.value, arguments, atom.type as GroundedType, doReturn)
 
-                        // `/` is always floating-point; `div` always integer (Int or Long);
+                        // `/` is floating-point (over a Number of unknown kind the runtime decides);
+                        // `div` always integer (Int or Long);
                         // `%`/`mod` follows its operands (the resolver types it Double when one is).
-                        Predefined.DIVIDE -> operators.emitArithmetics(mv, func.value, arguments, GroundedType.DOUBLE, doReturn)
+                        Predefined.DIVIDE -> operators.emitArithmetics(
+                            mv, func.value, arguments,
+                            if (atom.type == GroundedType.NUMBER) GroundedType.NUMBER else GroundedType.DOUBLE, doReturn
+                        )
                         Predefined.DIV, Predefined.MOD ->
                             operators.emitArithmetics(mv, func.value, arguments, atom.type as? GroundedType ?: GroundedType.INT, doReturn)
 

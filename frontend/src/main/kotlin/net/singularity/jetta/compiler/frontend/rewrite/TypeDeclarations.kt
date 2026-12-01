@@ -63,6 +63,7 @@ internal fun Atom.asType(): Atom =
             "Int" -> GroundedType.INT
             "Long" -> GroundedType.LONG
             "Double" -> GroundedType.DOUBLE
+            "Number" -> GroundedType.NUMBER
             "Boolean", "Bool" -> GroundedType.BOOLEAN
             "String" -> GroundedType.STRING
             "Unit" -> GroundedType.UNIT

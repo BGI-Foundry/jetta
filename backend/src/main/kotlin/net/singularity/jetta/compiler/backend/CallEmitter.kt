@@ -84,6 +84,11 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
             values.emitGroundedValueArg(mv, arg, argType)
         } else {
             emitAtom(mv, arg, null, false, jvmSymbol.doesParameterHaveAnyType(index))
+            // A number of unknown kind into a primitive, Atom or Expression parameter.
+            if (argType == GroundedType.NUMBER) {
+                emitNumberConversion(mv, argType, jvmSymbol.parameterType(index))
+                return
+            }
             narrowArgumentToExpression(mv, jvmSymbol, index, argType, call)
             unwrapArgumentToPrimitive(mv, jvmSymbol, index, argType)
         }

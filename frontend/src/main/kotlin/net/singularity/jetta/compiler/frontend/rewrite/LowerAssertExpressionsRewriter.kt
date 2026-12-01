@@ -154,7 +154,7 @@ class LowerAssertExpressionsRewriter : Rewriter {
         )
 
         private val NUMERIC_TYPES = setOf<Atom>(
-            GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE,
+            GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.NUMBER,
         )
     }
 }

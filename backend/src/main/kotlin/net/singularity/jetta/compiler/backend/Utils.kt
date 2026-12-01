@@ -1,6 +1,7 @@
 package net.singularity.jetta.compiler.backend
 
 import net.singularity.jetta.compiler.frontend.ir.*
+import net.singularity.jetta.compiler.frontend.resolve.toJvmType
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
@@ -62,6 +63,7 @@ fun List<Variable>.getParameterIndex(variable: Variable): Int {
             GroundedType.BOOLEAN,
             GroundedType.STRING,
             GroundedType.ANY,
+            GroundedType.NUMBER,
             GroundedType.NOTHING,
             GroundedType.SPACE,
             GroundedType.LIST,
@@ -95,6 +97,14 @@ fun emitLoadVar(
     // used as a primitive is loaded with ALOAD, then unwrapped and unboxed.
     val slotType = params.firstOrNull { it.name == variable.name }?.type
     val usage = variable.type
+    // A number of unknown kind on one side only: load the slot as it is, then convert.
+    if (slotType is GroundedType && usage is GroundedType && slotType != usage &&
+        (slotType == GroundedType.NUMBER || usage == GroundedType.NUMBER)
+    ) {
+        mv.visitVarInsn(Type.getType(slotType.toJvmType()).getOpcode(Opcodes.ILOAD), index)
+        emitNumberConversion(mv, slotType, usage)
+        return
+    }
     val slotIsBroadRef = slotType == GroundedType.ATOM || slotType == GroundedType.ANY
     if (slotIsBroadRef &&
         (usage == GroundedType.INT || usage == GroundedType.LONG ||
@@ -129,6 +139,7 @@ fun emitLoadVar(
 
         GroundedType.STRING,
         GroundedType.ANY,
+        GroundedType.NUMBER,
         GroundedType.NOTHING,
         GroundedType.SPACE,
         GroundedType.LIST,
@@ -224,6 +235,7 @@ fun unboxIfNeeded(mv: MethodVisitor, type: GroundedType?) {
         // Reference types — already objects, no unbox needed.
         GroundedType.STRING,
         GroundedType.ANY,
+        GroundedType.NUMBER,
         GroundedType.NOTHING,
         GroundedType.SPACE,
         GroundedType.LIST,
@@ -267,6 +279,7 @@ fun boxIfNeeded(mv: MethodVisitor, type: GroundedType?) {
     when (type) {
         GroundedType.STRING,
         GroundedType.ANY,
+        GroundedType.NUMBER,
         GroundedType.NOTHING,
         GroundedType.SPACE,
         GroundedType.LIST,
@@ -385,3 +398,33 @@ internal fun emitGroundedCtor(mv: MethodVisitor) = emitDefaultPositionCtor(mv, G
 const val GROUNDED_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Grounded"
 const val SYMBOL_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Symbol"
 const val SPECIAL_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Special"
+
+/**
+ * Convert the value on the stack to or from a number of unknown kind ([GroundedType.NUMBER], an
+ * `Object` holding a raw `java.lang.Number` or an atom). A primitive is boxed into it; out of it,
+ * a primitive is unwrapped and unboxed, an atom slot gets the atom form (a raw number wrapped in
+ * `Grounded`). Answers false, doing nothing, when neither side is NUMBER.
+ */
+fun emitNumberConversion(mv: MethodVisitor, from: Atom?, to: Atom?): Boolean {
+    if (from != GroundedType.NUMBER && to != GroundedType.NUMBER) return false
+    if (from == to) return true
+    if (to == GroundedType.NUMBER) {
+        from.primitiveJvmType()?.let { boxJvmPrimitive(mv, it) }
+        return true
+    }
+    when (to) {
+        GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.BOOLEAN ->
+            unwrapReferenceToPrimitive(mv, to as GroundedType)
+        GroundedType.ATOM, GroundedType.EXPRESSION -> {
+            mv.visitMethodInsn(
+                Opcodes.INVOKESTATIC, RuntimeNames.NUMBERS, "asAtom",
+                "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;", false
+            )
+            if (to == GroundedType.EXPRESSION) {
+                mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
+            }
+        }
+        else -> {} // another `Object` slot (Any, Nothing): the value fits as it is
+    }
+    return true
+}

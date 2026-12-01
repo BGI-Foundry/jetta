@@ -19,6 +19,7 @@ internal object RuntimeNames {
     const val MEMO = "net/singularity/jetta/runtime/JettaMemo"
     const val CONVERT = "net/singularity/jetta/runtime/Convert"
     const val MATH_OPS = "net/singularity/jetta/runtime/MathOps"
+    const val NUMBERS = "net/singularity/jetta/runtime/Numbers"
     const val ATOM_SET_OPS = "net/singularity/jetta/runtime/AtomSetOps"
     const val JETTA_JIT = "net/singularity/jetta/runtime/functions/JettaJit"
     const val DEEP_STACK = "net/singularity/jetta/runtime/DeepStack"

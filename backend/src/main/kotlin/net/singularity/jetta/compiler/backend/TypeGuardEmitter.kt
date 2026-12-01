@@ -67,7 +67,7 @@ internal class TypeGuardEmitter(scope: EmitScope) : EmitScope by scope {
 
     /** The MeTTa type name hyperon uses in a `BadArgType`; the numeric tower is `Number`. */
     private fun mettaTypeName(t: Atom?): String = when (t) {
-        GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE -> "Number"
+        GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.NUMBER -> "Number"
         GroundedType.STRING -> "String"
         GroundedType.BOOLEAN -> "Bool"
         else -> "%Undefined%"

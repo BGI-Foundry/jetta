@@ -19,6 +19,7 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
         // An unreduced operand is an Expression at runtime: `(== 4 (+ ln 2))` compares
         // structurally. An Atom-typed call (`(== (foo) 5)`) still yields a number.
         isInertArithmetic(left) || isInertArithmetic(right) -> null
+        left.type == GroundedType.NUMBER || right.type == GroundedType.NUMBER -> GroundedType.NUMBER
         left.type == GroundedType.DOUBLE || right.type == GroundedType.DOUBLE -> GroundedType.DOUBLE
         left.type == GroundedType.LONG || right.type == GroundedType.LONG -> GroundedType.LONG
         left.type == GroundedType.INT || right.type == GroundedType.INT -> GroundedType.INT
@@ -128,6 +129,17 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
                 ?.let { wrapValueOnStackInGrounded(it) }
         }
 
+        /** Both operands as numbers of unknown kind, compared by the runtime (`Numbers.<op>`). */
+        fun emitNumberCompare(left: Atom, right: Atom, op: String) {
+            for (operand in listOf(left, right)) {
+                emitAtom(mv, operand, null, false)
+                emitNumberConversion(mv, stackShapeType(operand), GroundedType.NUMBER)
+            }
+            mv.visitMethodInsn(
+                Opcodes.INVOKESTATIC, RuntimeNames.NUMBERS, op, "(Ljava/lang/Object;Ljava/lang/Object;)Z", false
+            )
+        }
+
         fun emitAtomEquals(left: Atom, right: Atom) {
             pushComparisonOperandAsAtom(left)
             pushComparisonOperandAsAtom(right)
@@ -228,7 +240,9 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
 
                     Predefined.COND_EQ -> {
                         val cmp = numericCompareType(left, right!!)
-                        if (cmp == GroundedType.DOUBLE || cmp == GroundedType.LONG) {
+                        if (cmp == GroundedType.NUMBER) {
+                            emitNumberCompare(left, right, "eq")
+                        } else if (cmp == GroundedType.DOUBLE || cmp == GroundedType.LONG) {
                             emitWideCompare(left, right, Opcodes.IFEQ, cmp)
                         } else if (cmp == GroundedType.INT || cmp == GroundedType.BOOLEAN) {
                             emitIntComparison(left, right, Opcodes.IF_ICMPNE, cmp)
@@ -257,7 +271,11 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
 
                     Predefined.COND_NEQ -> {
                         val cmp = numericCompareType(left, right!!)
-                        if (cmp == GroundedType.DOUBLE || cmp == GroundedType.LONG) {
+                        if (cmp == GroundedType.NUMBER) {
+                            mv.visitInsn(Opcodes.ICONST_1)
+                            emitNumberCompare(left, right, "eq")
+                            mv.visitInsn(Opcodes.ISUB)
+                        } else if (cmp == GroundedType.DOUBLE || cmp == GroundedType.LONG) {
                             emitWideCompare(left, right, Opcodes.IFNE, cmp)
                         } else if (cmp == GroundedType.INT || cmp == GroundedType.BOOLEAN) {
                             emitIntComparison(left, right, Opcodes.IF_ICMPEQ, cmp)
@@ -273,7 +291,9 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
 
                     Predefined.COND_GT, Predefined.COND_LT, Predefined.COND_GE, Predefined.COND_LE -> {
                         val (wideJump, intInverseJump) = ORDERING_JUMPS.getValue((op as Special).value)
-                        if (orderingUsesDouble(left, right!!)) {
+                        if (numericCompareType(left, right!!) == GroundedType.NUMBER) {
+                            emitNumberCompare(left, right, NUMBER_ORDERINGS.getValue(op.value))
+                        } else if (orderingUsesDouble(left, right)) {
                             emitWideCompare(left, right, wideJump, GroundedType.DOUBLE)
                         } else if (numericCompareType(left, right) == GroundedType.LONG) {
                             emitWideCompare(left, right, wideJump, GroundedType.LONG)
@@ -342,6 +362,7 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
 
     private fun castIfNeeded(mv: MethodVisitor, type: Atom, requiredType: Atom) {
         if (type == requiredType) return
+        if (emitNumberConversion(mv, type, requiredType)) return
         if (type == GroundedType.INT && requiredType == GroundedType.DOUBLE) {
             mv.visitInsn(Opcodes.I2D)
             return
@@ -378,6 +399,7 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
         type: GroundedType,
         doReturn: Boolean
     ) {
+        if (type == GroundedType.NUMBER) return emitNumberArithmetics(mv, op, arguments, doReturn)
         val opcode = arithmeticOpcode(op, type)
         arguments.forEachIndexed { i, arg ->
             emitAtom(mv, arg, null, false)
@@ -386,6 +408,31 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
         }
         if (doReturn) {
             boxPrimitiveForReferenceReturn(type)
+            emitReturn(mv)
+        }
+    }
+
+    /**
+     * Arithmetic over a number of unknown kind: every operand boxed to `Number`, folded left to
+     * right by the runtime (`Numbers.plus` …), which promotes, keeps integers 64-bit and leaves a
+     * non-number inert.
+     */
+    private fun emitNumberArithmetics(mv: LocalVariablesSorter, op: String, arguments: List<Atom>, doReturn: Boolean) {
+        val method = NUMBER_ARITHMETIC[op] ?: TODO("Not implemented $op over Number")
+        arguments.forEachIndexed { i, arg ->
+            emitAtom(mv, arg, null, false)
+            emitNumberConversion(mv, stackShapeType(arg), GroundedType.NUMBER)
+            if (i > 0) {
+                mv.visitMethodInsn(
+                    Opcodes.INVOKESTATIC, RuntimeNames.NUMBERS, method,
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", false
+                )
+            }
+        }
+        if (doReturn) {
+            if ((function as? FunctionDefinition)?.isMultivalued() != true) {
+                emitNumberConversion(mv, GroundedType.NUMBER, function.returnType)
+            }
             emitReturn(mv)
         }
     }
@@ -419,6 +466,18 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
     }
 
     companion object {
+        /** Runtime method of each arithmetic operator over [GroundedType.NUMBER]. */
+        private val NUMBER_ARITHMETIC = mapOf(
+            Predefined.PLUS to "plus", Predefined.MINUS to "minus", Predefined.TIMES to "times",
+            Predefined.DIVIDE to "divide", Predefined.DIV to "divide", Predefined.MOD to "mod",
+        )
+
+        /** Runtime method of each ordering over [GroundedType.NUMBER]. */
+        private val NUMBER_ORDERINGS = mapOf(
+            Predefined.COND_GT to "gt", Predefined.COND_LT to "lt",
+            Predefined.COND_GE to "ge", Predefined.COND_LE to "le",
+        )
+
         /** Per ordering operator: the jump taken when a DOUBLE/LONG comparison holds, and when an INT one fails. */
         private val ORDERING_JUMPS = mapOf(
             Predefined.COND_GT to (Opcodes.IFGT to Opcodes.IF_ICMPLE),

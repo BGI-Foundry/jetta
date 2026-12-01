@@ -281,9 +281,10 @@ internal class ValueEmitter(scope: EmitScope) : EmitScope by scope {
                 } else {
                     // A parameter, or a fresh Variable for a free pattern variable.
                     emitLoadVar(mv, atom, function.params)
-                    if (paramType == GroundedType.ANY) {
+                    if (paramType == GroundedType.ANY || paramType == GroundedType.NUMBER) {
                         // An `Any` slot is an unnarrowed `Object` (e.g. a space reference travels
-                        // as a bare String); coerce it to an Atom before the `Atom[]` store.
+                        // as a bare String), and a `Number` one may hold a raw number; coerce it to
+                        // an Atom before the `Atom[]` store.
                         mv.visitMethodInsn(
                             Opcodes.INVOKESTATIC,
                             RuntimeNames.JETTA_PROGRAM,

@@ -134,6 +134,8 @@ internal interface EmitScope {
         // A multivalued call leaves its bag whatever its element type says: a lambda returning
         // `(loop …)` of a multivalued `loop` returns that List as its reference result.
         if (!rtIsValue && stackShapeType(atom) == GroundedType.LIST) return
+        // A number of unknown kind on either side converts by its own rules.
+        if (emitNumberConversion(mv, stackShapeType(atom) ?: bt, rt)) return
         val btIsValue = bt is GroundedType && bt.isGroundedValue()
         // The real JVM shape, not the node's type: a lambda call typed Any/Atom may already be
         // unboxed to a primitive (see [stackShapeType]).
@@ -200,6 +202,7 @@ internal interface EmitScope {
             GroundedType.STRING,
             GroundedType.SPACE,
             GroundedType.ANY,
+            GroundedType.NUMBER,
             GroundedType.NOTHING,
             is SeqType,
             is ArrowType -> mv.visitInsn(Opcodes.ARETURN)

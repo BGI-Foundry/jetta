@@ -16,7 +16,7 @@ fun Atom.toJvmType(boxing: Boolean = false): String =
         GroundedType.DOUBLE -> if (boxing) "Ljava/lang/Double;" else "D"
         GroundedType.UNIT -> if (boxing) throw RuntimeException("Should never happen") else "V"
         GroundedType.STRING -> "Ljava/lang/String;"
-        GroundedType.ANY, GroundedType.NOTHING -> "Ljava/lang/Object;"
+        GroundedType.ANY, GroundedType.NOTHING, GroundedType.NUMBER -> "Ljava/lang/Object;"
         GroundedType.SPACE -> "Lnet/singularity/jetta/runtime/space/Space;"
         GroundedType.LIST -> "Ljava/util/List;"
         GroundedType.ATOM -> "Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
@@ -47,7 +47,7 @@ fun Atom.signature(): String {
         GroundedType.DOUBLE -> sb.append("Ljava/lang/Double;")
         GroundedType.UNIT -> sb.append("Ljava/lang/Void;")
         GroundedType.STRING -> sb.append("Ljava/lang/String;")
-        GroundedType.ANY, GroundedType.NOTHING -> sb.append("Ljava/lang/Object;")
+        GroundedType.ANY, GroundedType.NOTHING, GroundedType.NUMBER -> sb.append("Ljava/lang/Object;")
         GroundedType.SPACE -> sb.append("Lnet/singularity/jetta/runtime/space/Space;")
         GroundedType.LIST -> sb.append("Ljava/util/List;")
         GroundedType.ATOM -> sb.append("Lnet/singularity/jetta/compiler/frontend/ir/Atom;")
@@ -72,7 +72,7 @@ fun Atom.toJvmGenericType(box: Boolean = false): String =
         GroundedType.DOUBLE -> if (box) "Ljava/lang/Double;" else "D"
         GroundedType.UNIT -> if (box) "Ljava/lang/Void;" else "V"
         GroundedType.STRING -> "Ljava/lang/String;"
-        GroundedType.ANY, GroundedType.NOTHING -> "Ljava/lang/Object;"
+        GroundedType.ANY, GroundedType.NOTHING, GroundedType.NUMBER -> "Ljava/lang/Object;"
         GroundedType.SPACE -> "Lnet/singularity/jetta/runtime/space/Space;"
         GroundedType.LIST -> "Ljava/util/List;"
         GroundedType.ATOM -> "Lnet/singularity/jetta/compiler/frontend/ir/Atom;"
@@ -140,6 +140,9 @@ fun JvmMethod.returnType(): Atom =
 fun JvmMethod.arrowType(): ArrowType = ArrowType(
     descriptor.parseDescriptor().map(::toType)
 )
+
+/** The type parameter [index] has in the descriptor (an `Object` slot reads as `Any`). */
+fun JvmMethod.parameterType(index: Int): Atom = toType(descriptor.parseDescriptor()[index])
 
 fun JvmMethod.doesParameterHaveAnyType(index: Int) =
     descriptor.parseDescriptor()[index] == "Ljava/lang/Object;"

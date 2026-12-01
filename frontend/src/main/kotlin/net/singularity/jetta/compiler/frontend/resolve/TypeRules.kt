@@ -3,8 +3,12 @@ package net.singularity.jetta.compiler.frontend.resolve
 import net.singularity.jetta.compiler.frontend.ir.*
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 
-/** The kind arithmetic over [operands] computes in: Double over Long over Int, as hyperon promotes. */
+/**
+ * The kind arithmetic over [operands] computes in: Double over Long over Int, as hyperon promotes;
+ * an operand of unknown kind ([GroundedType.NUMBER]) makes it unknown.
+ */
 internal fun widestNumericType(operands: List<Atom>): GroundedType = when {
+    operands.any { it.type == GroundedType.NUMBER } -> GroundedType.NUMBER
     operands.any { it.type == GroundedType.DOUBLE } -> GroundedType.DOUBLE
     operands.any { it.type == GroundedType.LONG } -> GroundedType.LONG
     else -> GroundedType.INT
@@ -76,7 +80,7 @@ private fun arithmeticOpName(head: Atom?): String? =
  */
 internal fun hasGroundedComparisonTypeError(lhs: Atom, rhs: Atom): Boolean {
     fun isNumeric(t: Atom?) =
-        t == GroundedType.INT || t == GroundedType.LONG || t == GroundedType.DOUBLE
+        t == GroundedType.INT || t == GroundedType.LONG || t == GroundedType.DOUBLE || t == GroundedType.NUMBER
     val lt = lhs.type
     val rt = rhs.type
     return (lt == GroundedType.STRING && isNumeric(rt)) ||
@@ -194,8 +198,15 @@ internal fun inferBodyTypeFromMatch(body: Atom): Atom? {
 
 internal fun unifyType(lhsType: Atom?, rhsType: Atom): Atom {
     if (lhsType == null || lhsType == rhsType) return rhsType
+    // A number of unknown kind beside any number is a number of unknown kind.
+    if ((lhsType == GroundedType.NUMBER && rhsType.isNumericKind()) ||
+        (rhsType == GroundedType.NUMBER && lhsType.isNumericKind())
+    ) return GroundedType.NUMBER
     return GroundedType.ANY // FIXME: too narrow, please introduce NUMBER
 }
+
+private fun Atom.isNumericKind(): Boolean =
+    this == GroundedType.INT || this == GroundedType.LONG || this == GroundedType.DOUBLE || this == GroundedType.NUMBER
 
 // The more specific of two element types (Atom/ANY lose to a concrete type); conflicting
 // concrete types fall back to unifyType (ANY).

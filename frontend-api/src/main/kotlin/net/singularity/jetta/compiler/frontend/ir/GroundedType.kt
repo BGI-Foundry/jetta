@@ -5,6 +5,12 @@ enum class GroundedType(private val typeName: String, override val position: Sou
     LONG("Long"),
     BOOLEAN("Boolean"),
     DOUBLE("Double"),
+    /**
+     * hyperon's `Number` where its kind is not known statically: an `Object` holding a raw
+     * `java.lang.Number`, or an atom (a `Grounded` number, or a non-number a `Number` parameter
+     * accepted). Arithmetic over it goes through the runtime's `Numbers`.
+     */
+    NUMBER("Number"),
     STRING("String"),
     ANY("Any"),
     UNIT("Unit"),
