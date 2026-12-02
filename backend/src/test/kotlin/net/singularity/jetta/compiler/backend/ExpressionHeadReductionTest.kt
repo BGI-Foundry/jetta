@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  *
  * A green `invoke` IS the assertion. `~` stands for `$` (see `MinimalFoldTest`).
  */
-class ExpressionHeadReductionTest : GeneratorTestBase() {
+class ExpressionHeadReductionTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }
@@ -97,6 +97,26 @@ class ExpressionHeadReductionTest : GeneratorTestBase() {
             (= (((curry ~f) ~x) ~y) (~f ~x ~y))
             !(assertEqualToResult ((curry +) 2) (((curry +) 2)))
             !(assertEqual (((curry +) 2) 3) 5)
+            """.trimIndent().v()
+        )
+    }
+
+    /**
+     * A curried application is code inside an assertion too: `assertEqualToResult` quoted an
+     * Expression-headed actual as symbolic data, so `((adder 1) 2)` was compared unreduced
+     * (metta-repl: 3; tests/hyperon/h25).
+     */
+    @Test
+    fun `a curried application inside an assertion reduces`() {
+        run(
+            "CurryInAssert",
+            """
+            (: adder (-> Number (-> Number Number)))
+            (= ((adder ~x) ~y) (+ ~x ~y))
+            !(assertEqualToResult ((adder 1) 2) (3))
+            !(assertEqual 2 ((adder 1) 1))
+            !(assertEqualToResult ((adder 2) (superpose (1 2))) (3 4))
+            !(assertEqualToResult (adder 1) ((adder 1)))
             """.trimIndent().v()
         )
     }

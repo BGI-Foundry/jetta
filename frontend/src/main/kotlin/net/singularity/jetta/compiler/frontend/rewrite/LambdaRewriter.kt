@@ -19,10 +19,8 @@ class LambdaRewriter(private val messageCollector: MessageCollector) : Rewriter 
     private fun rewriteAtom(atom: Atom): Atom =
         when (atom) {
             is Expression -> rewriteExpression(atom)
-            // Descend into Match branches — a multi-clause function is lowered to a Match, and a
-            // `let` (→ `(\ …)`) inside a clause body lives in a branch. Without this the `\`
-            // survives to the resolver (TODO "atom=\") for any multi-clause / recursive function
-            // that uses `let`. Mirrors LetRewriter, which already recurses through Match.
+            // A multi-clause function is lowered to a Match; a `let` (→ `(\ …)`) in a clause
+            // body lives in a branch. Mirrors LetRewriter, which also recurses through Match.
             is Match -> Match(
                 branches = atom.branches.map { branch ->
                     MatchBranch(
@@ -35,10 +33,9 @@ class LambdaRewriter(private val messageCollector: MessageCollector) : Rewriter 
                 returnType = atom.returnType,
                 position = atom.position,
             )
-            // An already-built `Lambda` — FunctionRewriter lowers a `match` template straight into
-            // one — can still hold surface `(\ …)` forms in its body: a `unify` (or a `case`, which
-            // lowers onto `unify`) inside the template. Left alone they reached the resolver as
-            // `TODO atom=\`. Rebuilt only when the body changed, so the node keeps its identity.
+            // A `Lambda` built by FunctionRewriter from a `match` template can still hold
+            // surface `(\ …)` forms (a `unify`/`case` inside the template). Rebuilt only when
+            // the body changed, so the node keeps its identity.
             is Lambda -> {
                 val body = rewriteAtom(atom.body)
                 if (body === atom.body) atom else Lambda(atom.params, atom.arrowType, body, atom.position)
@@ -51,7 +48,7 @@ class LambdaRewriter(private val messageCollector: MessageCollector) : Rewriter 
             return expression
         }
         // quoted data is left as written — a `(\ …)` in it is a term, not a function
-        if (expression.atoms.size == 2 && expression.atoms[0] == PredefinedAtoms.QUOTE) return expression
+        if (expression.isQuoteForm()) return expression
         return when ((expression.atoms.first() as? Special)?.value) {
             Predefined.LAMBDA -> {
                 val (params, body) = expression.atoms.drop(1)

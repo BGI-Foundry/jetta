@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
  * `invoke` IS the assertion. Cases whose programs use custom constructors as application heads
  * (no `=` rules) tolerate unresolved-symbol warnings via [runLenient].
  */
-class GetTypeTest : GeneratorTestBase() {
+class GetTypeTest : EmitterTestBase() {
 
     private fun run(name: String, code: String, allowWarnings: Boolean = false) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

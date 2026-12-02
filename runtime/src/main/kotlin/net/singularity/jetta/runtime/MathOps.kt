@@ -1,10 +1,10 @@
 package net.singularity.jetta.runtime
 
 import net.singularity.jetta.compiler.frontend.ir.Atom
-import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Symbol
+import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.functions.TypeEngine
 import kotlin.math.abs
 import kotlin.math.acos
@@ -22,10 +22,8 @@ import kotlin.math.tan
  * The reference stdlib's `*-math` operations and the `min-atom`/`max-atom` pair, as grounded
  * functions over `Atom`s.
  *
- * Typed `Atom -> Atom` rather than `double -> double` because the reference's answer types are
- * not uniform and depend on the ARGUMENT: `(abs-math -5)` is `5` and `(abs-math -5.5)` is `5.5`,
- * while `(sqrt-math 9)` is `3.0` — a `Double` from an `Int` operand. Every behaviour here was
- * read off hyperon 0.2.10 rather than assumed; the ones worth naming:
+ * Typed `Atom -> Atom` because the reference's answer types depend on the argument:
+ * `(abs-math -5)` is `5`, while `(sqrt-math 9)` is `3.0`. Behaviour follows hyperon 0.2.10:
  *
  *  - `round-math` rounds AWAY FROM ZERO: `(round-math -5.5)` is `-6.0`, where `Math.round`
  *    would answer `-5` (it rounds half towards positive infinity).
@@ -40,9 +38,8 @@ object MathOps {
 
     // --- operand plumbing -----------------------------------------------------------------
 
-    private fun unwrap(a: Any?): Any? = if (a is BoundAtom) a.atom else a
 
-    private fun num(a: Any?): Number? = when (val v = unwrap(a)) {
+    private fun num(a: Any?): Number? = when (val v = a.bare()) {
         is Number -> v
         is Grounded<*> -> v.value as? Number
         else -> null
@@ -51,7 +48,7 @@ object MathOps {
     private fun bool(b: Boolean): Atom = Symbol(if (b) "True" else "False")
 
     /** The MeTTa type name of an operand, for the `BadArgType` actual position. */
-    private fun typeNameOf(a: Any?): Atom = when (val v = unwrap(a)) {
+    private fun typeNameOf(a: Any?): Atom = when (val v = a.bare()) {
         is Grounded<*> -> when (v.value) {
             is Int, is Long, is Double -> Symbol("Number")
             is String -> Symbol("String")
@@ -157,7 +154,7 @@ object MathOps {
     // --- min/max over an expression ---------------------------------------------------------
 
     private fun extremum(op: String, e: Atom, pick: (Double, Double) -> Double): Atom {
-        val expr = unwrap(e) as? Expression
+        val expr = e.bare() as? Expression
             ?: return badArg(op, 1, listOf(e))
         if (expr.atoms.isEmpty()) {
             return Expression(

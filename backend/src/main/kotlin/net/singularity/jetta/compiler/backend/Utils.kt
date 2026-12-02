@@ -4,13 +4,9 @@ import net.singularity.jetta.compiler.frontend.ir.*
 import net.singularity.jetta.compiler.frontend.resolve.toJvmType
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.Type
 import org.objectweb.asm.commons.LocalVariablesSorter
 
-/**
- * A grounded VALUE type — one compiled as a raw JVM primitive or bare String, not as an
- * [net.singularity.jetta.compiler.frontend.ir.Atom] reference. Such a value must be boxed
- * and wrapped in a `Grounded` to live inside quoted/Atom-typed data.
- */
 /** A type whose parameter slot physically holds a JVM primitive, so `ALOAD` cannot read it. */
 private fun GroundedType.isPrimitiveSlot(): Boolean = when (this) {
     GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.BOOLEAN -> true
@@ -24,7 +20,7 @@ private fun Atom?.isBroadRef(): Boolean = this == GroundedType.ATOM || this == G
  * Load a primitive parameter slot and leave it on the stack as an `Atom`: box it, then wrap the
  * box in a `Grounded`. `NEW`/`DUP` come first so the boxed value lands in argument position with
  * no temporary local. The trailing `null, 2, null` are the synthetic default-argument constructor's
- * position, mask and marker — the same shape `FunctionGenerator.wrapValueOnStackInGrounded` emits.
+ * position, mask and marker — the same shape `FunctionEmitter.wrapValueOnStackInGrounded` emits.
  */
 private fun loadPrimitiveSlotAsGrounded(mv: MethodVisitor, type: GroundedType, slot: Int) {
     val (loadOpcode, boxOwner, boxDescriptor) = when (type) {
@@ -34,24 +30,17 @@ private fun loadPrimitiveSlotAsGrounded(mv: MethodVisitor, type: GroundedType, s
         GroundedType.DOUBLE -> Triple(Opcodes.DLOAD, "java/lang/Double", "(D)Ljava/lang/Double;")
         else -> throw IllegalArgumentException("not a primitive slot: $type")
     }
-    val grounded = "net/singularity/jetta/compiler/frontend/ir/Grounded"
-    mv.visitTypeInsn(Opcodes.NEW, grounded)
-    mv.visitInsn(Opcodes.DUP)
-    mv.visitVarInsn(loadOpcode, slot)
-    mv.visitMethodInsn(Opcodes.INVOKESTATIC, boxOwner, "valueOf", boxDescriptor, false)
-    mv.visitInsn(Opcodes.ACONST_NULL)
-    mv.visitInsn(Opcodes.ICONST_2)
-    mv.visitInsn(Opcodes.ACONST_NULL)
-    mv.visitMethodInsn(
-        Opcodes.INVOKESPECIAL,
-        grounded,
-        "<init>",
-        "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;" +
-            "ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-        false
-    )
+    emitNewGrounded(mv) {
+        mv.visitVarInsn(loadOpcode, slot)
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, boxOwner, "valueOf", boxDescriptor, false)
+    }
 }
 
+/**
+ * A grounded VALUE type — one compiled as a raw JVM primitive or bare String, not as an
+ * [net.singularity.jetta.compiler.frontend.ir.Atom] reference. Such a value must be boxed
+ * and wrapped in a `Grounded` to live inside quoted/Atom-typed data.
+ */
 fun GroundedType.isGroundedValue(): Boolean = when (this) {
     GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE,
     GroundedType.BOOLEAN, GroundedType.STRING -> true
@@ -74,6 +63,7 @@ fun List<Variable>.getParameterIndex(variable: Variable): Int {
             GroundedType.BOOLEAN,
             GroundedType.STRING,
             GroundedType.ANY,
+            GroundedType.NUMBER,
             GroundedType.NOTHING,
             GroundedType.SPACE,
             GroundedType.LIST,
@@ -88,124 +78,83 @@ fun List<Variable>.getParameterIndex(variable: Variable): Int {
     return -1
 }
 
-fun generateLoadVar(
+fun emitLoadVar(
     mv: MethodVisitor,
     variable: Variable,
     params: List<Variable>,
-    isStatic: Boolean,
-    className: String?
 ) {
-    fun generateField() {
-        mv.visitVarInsn(Opcodes.ALOAD, 0)
-        mv.visitFieldInsn(
-            Opcodes.GETFIELD,
-            className ?: throw IllegalArgumentException(variable.toString()),
-            variable.name,
-            variable.type!!.toJvmType()
-        )
-    }
-
-    val offset = if (isStatic) 0 else 1
     val index = params.getParameterIndex(variable)
 
-    // Variable not found in params and no class to load field from —
-    // this is a match-time variable (e.g., nested pattern variable).
-    // Generate a runtime Variable object so it can be resolved by the matcher.
-    if (index < 0 && className == null) {
-        generateNewVariable(mv, variable.name)
+    // Not a parameter: a match-time variable (e.g. a nested pattern variable), emitted as a
+    // runtime Variable object for the matcher to resolve.
+    if (index < 0) {
+        emitNewVariable(mv, variable.name)
         return
     }
 
-    // The physical slot holds the param's DECLARED type; the usage type (`variable.type`)
-    // can differ — e.g. an Atom-typed param passed where a callee expects a primitive
-    // (`(solve $s:Atom $d:Atom)` calling `(gen $d:Int)`). Keying the load purely on the
-    // usage type would emit ILOAD over an Atom slot -> VerifyError. When the slot is a
-    // boxed/Atom reference but a numeric/boolean primitive is wanted, ALOAD the reference
-    // and unwrap+unbox it instead.
-    val slotType = if (index >= 0) params.firstOrNull { it.name == variable.name }?.type else null
+    // The slot holds the param's DECLARED type; the usage type (`variable.type`) can differ,
+    // e.g. an Atom-typed param passed where a callee expects an Int. A broad-reference slot
+    // used as a primitive is loaded with ALOAD, then unwrapped and unboxed.
+    val slotType = params.firstOrNull { it.name == variable.name }?.type
     val usage = variable.type
+    // A number of unknown kind on one side only: load the slot as it is, then convert.
+    if (slotType is GroundedType && usage is GroundedType && slotType != usage &&
+        (slotType == GroundedType.NUMBER || usage == GroundedType.NUMBER)
+    ) {
+        mv.visitVarInsn(Type.getType(slotType.toJvmType()).getOpcode(Opcodes.ILOAD), index)
+        emitNumberConversion(mv, slotType, usage)
+        return
+    }
     val slotIsBroadRef = slotType == GroundedType.ATOM || slotType == GroundedType.ANY
-    if (index >= 0 && slotIsBroadRef &&
+    if (slotIsBroadRef &&
         (usage == GroundedType.INT || usage == GroundedType.LONG ||
             usage == GroundedType.DOUBLE || usage == GroundedType.BOOLEAN)
     ) {
-        mv.visitVarInsn(Opcodes.ALOAD, index + offset)
+        mv.visitVarInsn(Opcodes.ALOAD, index)
         unwrapGroundedToPrimitive(mv, usage as GroundedType)
         return
     }
-    // Same slot-vs-usage reconciliation, reference side: the slot holds the broad top `Atom`/
-    // `Any`, but this use site was resolved to the narrower `Expression` subtype (e.g. `$tail`
-    // bound from `cdr-atom : (-> Atom Atom)` then passed to a `(-> Expression …)` parameter).
-    // A bare ALOAD leaves an `Atom`, which the verifier rejects where `Expression` is required
-    // (Atom is a supertype, not a subtype) — downcast to the usage type.
-    if (index >= 0 && slotIsBroadRef && usage == GroundedType.EXPRESSION) {
-        mv.visitVarInsn(Opcodes.ALOAD, index + offset)
+    // A broad `Atom`/`Any` slot used as the narrower `Expression` (e.g. a `cdr-atom` result
+    // passed to an `Expression` parameter): downcast.
+    if (slotIsBroadRef && usage == GroundedType.EXPRESSION) {
+        mv.visitVarInsn(Opcodes.ALOAD, index)
         mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
         return
     }
-    // The reconciliation the other way round: the slot holds a PRIMITIVE and this use site wants
-    // the broad `Atom`/`Any` reference. A `let`-bound number referenced inside data is the case —
-    // `(let $a (+ $n 1) (let $x (superpose ($a $a)) $x))`, where the lift makes the outer `let` a
-    // lambda whose parameter is `Int` while the `$a`s inside the tuple resolved to `Atom`. ALOAD
-    // over an int slot is not a wrong value, it is an unverifiable method ("Bad local variable
-    // type"), so nothing downstream gets a chance to fix it up. Load the primitive and present it
-    // as the Atom the use site asked for: box, then wrap in `Grounded`.
-    //
-    // A `String` slot is deliberately not included: it is already a reference, so the load itself
-    // verifies, and wrapping it here would change how existing string paths reach Atom positions.
-    if (index >= 0 && usage.isBroadRef() && slotType is GroundedType && slotType.isPrimitiveSlot()) {
-        loadPrimitiveSlotAsGrounded(mv, slotType, index + offset)
+    // A primitive slot used as a broad `Atom`/`Any` reference, e.g. the Int `$a` inside the data
+    // of `(let $a (+ $n 1) (superpose ($a $a)))`: box and wrap in `Grounded`. A `String` slot is
+    // excluded: it is already a reference, and string paths reach Atom positions on their own.
+    if (usage.isBroadRef() && slotType is GroundedType && slotType.isPrimitiveSlot()) {
+        loadPrimitiveSlotAsGrounded(mv, slotType, index)
         return
     }
 
     when (variable.type) {
         GroundedType.INT,
-        GroundedType.BOOLEAN -> {
-            if (index < 0)
-                generateField()
-            else
-                mv.visitVarInsn(Opcodes.ILOAD, index + offset)
-        }
+        GroundedType.BOOLEAN -> mv.visitVarInsn(Opcodes.ILOAD, index)
 
-        GroundedType.LONG -> {
-            if (index < 0)
-                generateField()
-            else
-                mv.visitVarInsn(Opcodes.LLOAD, index + offset)
-        }
+        GroundedType.LONG -> mv.visitVarInsn(Opcodes.LLOAD, index)
 
-        GroundedType.DOUBLE -> {
-            if (index < 0)
-                generateField()
-            else
-                mv.visitVarInsn(Opcodes.DLOAD, index + offset)
-        }
+        GroundedType.DOUBLE -> mv.visitVarInsn(Opcodes.DLOAD, index)
 
         GroundedType.STRING,
         GroundedType.ANY,
+        GroundedType.NUMBER,
         GroundedType.NOTHING,
         GroundedType.SPACE,
         GroundedType.LIST,
         GroundedType.ATOM,
         GroundedType.EXPRESSION,
         is ArrowType,
-        is SeqType -> {
-            if (index < 0)
-                generateField()
-            else
-                mv.visitVarInsn(Opcodes.ALOAD, index + offset)
-        }
+        is SeqType -> mv.visitVarInsn(Opcodes.ALOAD, index)
 
         else -> TODO("Not implemented yet " + variable + " (" + variable.type + ")")
     }
 }
 
 /**
- * Given a `Grounded` [net.singularity.jetta.compiler.frontend.ir.Atom] on the stack,
- * unwrap it to the raw boxed value (`Grounded.getValue()`) and unbox to [type]'s JVM
- * primitive. Used when a value that is an Atom at runtime — a destructured pattern
- * variable, or the result of a multivalued/structural-dispatch call — must be consumed
- * as a primitive (arithmetic, comparison, primitive return).
+ * Unwrap the `Grounded` atom on the stack (`Grounded.getValue()`) and unbox it to [type]'s
+ * JVM primitive, for an Atom-valued result consumed as a primitive.
  */
 fun unwrapGroundedToPrimitive(mv: MethodVisitor, type: GroundedType) {
     mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Grounded")
@@ -222,15 +171,14 @@ fun unwrapGroundedToPrimitive(mv: MethodVisitor, type: GroundedType) {
 /**
  * Read an `Object`-typed reference as a primitive [type], accepting either envelope: a `Grounded`
  * wrapping the value, or the bare box a call site produced from a computed primitive. That is the
- * `Any` calling convention — `(: r (-> Any Any))` / `(: r (-> Number Number))` — where
- * `(r (+ 1 2))` boxes an `Integer` into the slot while a value arriving as data is `Grounded`.
- * [unwrapGroundedToPrimitive] stays the path for `Atom`-typed slots, which hold Atoms by
- * construction; keeping the two apart leaves that (hot) path byte-identical.
+ * `Any` calling convention: `(r (+ 1 2))` boxes an `Integer` into the slot while a value
+ * arriving as data is `Grounded`. `Atom`-typed slots, which always hold Atoms, use the cheaper
+ * [unwrapGroundedToPrimitive].
  */
 fun unwrapReferenceToPrimitive(mv: MethodVisitor, type: GroundedType) {
     mv.visitMethodInsn(
         Opcodes.INVOKESTATIC,
-        "net/singularity/jetta/runtime/Convert",
+        RuntimeNames.CONVERT,
         "unwrapValue",
         "(Ljava/lang/Object;)Ljava/lang/Object;",
         false
@@ -287,6 +235,7 @@ fun unboxIfNeeded(mv: MethodVisitor, type: GroundedType?) {
         // Reference types — already objects, no unbox needed.
         GroundedType.STRING,
         GroundedType.ANY,
+        GroundedType.NUMBER,
         GroundedType.NOTHING,
         GroundedType.SPACE,
         GroundedType.LIST,
@@ -299,42 +248,38 @@ fun unboxIfNeeded(mv: MethodVisitor, type: GroundedType?) {
     }
 }
 
+/** Boxes a JVM primitive of [type] on the stack with its wrapper's `valueOf`; a reference is left as is. */
+fun boxJvmPrimitive(mv: MethodVisitor, type: Type) {
+    val (owner, desc) = when (type.sort) {
+        Type.INT -> "java/lang/Integer" to "(I)Ljava/lang/Integer;"
+        Type.BOOLEAN -> "java/lang/Boolean" to "(Z)Ljava/lang/Boolean;"
+        Type.DOUBLE -> "java/lang/Double" to "(D)Ljava/lang/Double;"
+        Type.LONG -> "java/lang/Long" to "(J)Ljava/lang/Long;"
+        Type.FLOAT -> "java/lang/Float" to "(F)Ljava/lang/Float;"
+        Type.CHAR -> "java/lang/Character" to "(C)Ljava/lang/Character;"
+        Type.SHORT -> "java/lang/Short" to "(S)Ljava/lang/Short;"
+        Type.BYTE -> "java/lang/Byte" to "(B)Ljava/lang/Byte;"
+        else -> return
+    }
+    mv.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "valueOf", desc, false)
+}
+
+/** The JVM primitive a grounded value type compiles to, or null for a reference type. */
+fun Atom?.primitiveJvmType(): Type? = when (this) {
+    GroundedType.INT -> Type.INT_TYPE
+    GroundedType.LONG -> Type.LONG_TYPE
+    GroundedType.DOUBLE -> Type.DOUBLE_TYPE
+    GroundedType.BOOLEAN -> Type.BOOLEAN_TYPE
+    else -> null
+}
+
+/** Boxes a primitive of [type]; reference types are left as they are, any other type is a compiler bug. */
 fun boxIfNeeded(mv: MethodVisitor, type: GroundedType?) {
+    type.primitiveJvmType()?.let { return boxJvmPrimitive(mv, it) }
     when (type) {
-        GroundedType.INT -> mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "java/lang/Integer",
-            "valueOf",
-            "(I)Ljava/lang/Integer;",
-            false
-        )
-
-        GroundedType.LONG -> mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "java/lang/Long",
-            "valueOf",
-            "(J)Ljava/lang/Long;",
-            false
-        )
-
-        GroundedType.DOUBLE -> mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "java/lang/Double",
-            "valueOf",
-            "(D)Ljava/lang/Double;",
-            false
-        )
-
-        GroundedType.BOOLEAN -> mv.visitMethodInsn(
-            Opcodes.INVOKESTATIC,
-            "java/lang/Boolean",
-            "valueOf",
-            "(Z)Ljava/lang/Boolean;",
-            false
-        )
-
         GroundedType.STRING,
         GroundedType.ANY,
+        GroundedType.NUMBER,
         GroundedType.NOTHING,
         GroundedType.SPACE,
         GroundedType.LIST,
@@ -363,15 +308,8 @@ fun Lambda.capturedVariables(): List<Variable> {
                 }
             }
 
-            // A nested lambda's OWN parameters are bound inside it, so they are not captures of
-            // the enclosing one. Both shapes of body have to say so: the non-Expression case used
-            // to pass `params` alone, which made `(\ ($b) $b)` — precisely what the innermost
-            // `let` of a nested `let` collapses to — report `$b` as captured by the lambda around
-            // it. The enclosing method then had a phantom leading capture parameter, and at the
-            // creation site `generateLoadVar` could not find `$b` among its own parameters and
-            // pushed the IR `Variable` object instead: "Type 'Variable' is not assignable to
-            // integer" at the `invokedynamic`, at class load. Nested `let`/`chain` — how the whole
-            // reference `stdlib.metta` is written — could not compile because of it.
+            // A nested lambda's own parameters are bound inside it, not captured: in
+            // `(\ ($b) $b)` nested in another lambda, `$b` is no capture of the outer one.
             is Lambda -> collect(params + atom.params, atom.body)
 
             else -> {}
@@ -387,7 +325,7 @@ fun Lambda.capturedVariables(): List<Variable> {
     return result
 }
 
-fun generateLoadInt(mv: LocalVariablesSorter, value: Int) {
+fun emitLoadInt(mv: MethodVisitor, value: Int) {
     when (value) {
         0 -> mv.visitInsn(Opcodes.ICONST_0)
         1 -> mv.visitInsn(Opcodes.ICONST_1)
@@ -395,9 +333,7 @@ fun generateLoadInt(mv: LocalVariablesSorter, value: Int) {
         3 -> mv.visitInsn(Opcodes.ICONST_3)
         4 -> mv.visitInsn(Opcodes.ICONST_4)
         5 -> mv.visitInsn(Opcodes.ICONST_5)
-        // BIPUSH/SIPUSH take a SIGNED byte/short operand, so they must only be used
-        // within their range — else the operand wraps (144 → -112). Widen past them to
-        // an LDC of the int constant. Covers negatives too (e.g. -1 → BIPUSH).
+        // BIPUSH/SIPUSH take a signed byte/short operand; anything wider needs LDC.
         in Byte.MIN_VALUE.toInt()..Byte.MAX_VALUE.toInt() -> mv.visitIntInsn(Opcodes.BIPUSH, value)
         in Short.MIN_VALUE.toInt()..Short.MAX_VALUE.toInt() -> mv.visitIntInsn(Opcodes.SIPUSH, value)
         else -> mv.visitLdcInsn(value)
@@ -407,7 +343,7 @@ fun generateLoadInt(mv: LocalVariablesSorter, value: Int) {
 /**
  * Emits bytecode to create a new runtime [Variable].
  */
-fun generateNewVariable(mv: MethodVisitor, name: String) {
+fun emitNewVariable(mv: MethodVisitor, name: String) {
     mv.visitTypeInsn(Opcodes.NEW, "net/singularity/jetta/compiler/frontend/ir/Variable")
     mv.visitInsn(Opcodes.DUP)
     mv.visitLdcInsn(name)
@@ -422,4 +358,97 @@ fun generateNewVariable(mv: MethodVisitor, name: String) {
         "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/Atom;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
         false
     )
+}
+private const val NAME_ATOM_CTOR =
+    "(Ljava/lang/String;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V"
+private const val GROUNDED_CTOR =
+    "(Ljava/lang/Object;Lnet/singularity/jetta/compiler/frontend/ir/SourcePosition;ILkotlin/jvm/internal/DefaultConstructorMarker;)V"
+
+/**
+ * Finishes `new Owner(value)` with the value on the stack, through Kotlin's synthetic
+ * default-argument constructor: `position` defaults (mask 2, then the marker). Tied to the
+ * frontend-api constructors — a change to their parameter lists must change this.
+ */
+private fun emitDefaultPositionCtor(mv: MethodVisitor, owner: String, descriptor: String) {
+    mv.visitInsn(Opcodes.ACONST_NULL)
+    mv.visitInsn(Opcodes.ICONST_2)
+    mv.visitInsn(Opcodes.ACONST_NULL)
+    mv.visitMethodInsn(Opcodes.INVOKESPECIAL, owner, "<init>", descriptor, false)
+}
+
+/** `new Symbol(name)` or `new Special(name)`, by [owner]. */
+fun emitNewNameAtom(mv: MethodVisitor, owner: String, name: String) {
+    mv.visitTypeInsn(Opcodes.NEW, owner)
+    mv.visitInsn(Opcodes.DUP)
+    mv.visitLdcInsn(name)
+    emitDefaultPositionCtor(mv, owner, NAME_ATOM_CTOR)
+}
+
+/** `new Grounded(value)`, where [pushValue] pushes the value as a reference. */
+inline fun emitNewGrounded(mv: MethodVisitor, pushValue: () -> Unit) {
+    mv.visitTypeInsn(Opcodes.NEW, GROUNDED_INTERNAL_NAME)
+    mv.visitInsn(Opcodes.DUP)
+    pushValue()
+    emitGroundedCtor(mv)
+}
+
+@PublishedApi
+internal fun emitGroundedCtor(mv: MethodVisitor) = emitDefaultPositionCtor(mv, GROUNDED_INTERNAL_NAME, GROUNDED_CTOR)
+
+const val GROUNDED_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Grounded"
+const val SYMBOL_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Symbol"
+const val SPECIAL_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Special"
+
+/**
+ * Convert a primitive number on the stack between the kinds Int, Long and Double: widening, or
+ * Long to Int where a declared `Int` takes it (Java's narrowing, the interop vocabulary's
+ * own). Answers false, doing nothing, unless both sides are distinct primitive numeric kinds;
+ * Double never narrows to an integer.
+ */
+fun emitPrimitiveNumberConversion(mv: MethodVisitor, from: Atom?, to: Atom?): Boolean {
+    val opcode = when (from) {
+        GroundedType.INT -> when (to) {
+            GroundedType.LONG -> Opcodes.I2L
+            GroundedType.DOUBLE -> Opcodes.I2D
+            else -> return false
+        }
+        GroundedType.LONG -> when (to) {
+            GroundedType.INT -> Opcodes.L2I
+            GroundedType.DOUBLE -> Opcodes.L2D
+            else -> return false
+        }
+        else -> return false
+    }
+    mv.visitInsn(opcode)
+    return true
+}
+
+/**
+ * Convert the value on the stack to or from a number of unknown kind ([GroundedType.NUMBER], an
+ * `Object` holding a raw `java.lang.Number` or an atom). A primitive is boxed into it; out of it,
+ * a primitive is unwrapped and unboxed, an atom slot gets the atom form (a raw number wrapped in
+ * `Grounded`). Answers false, doing nothing, when neither side is NUMBER.
+ */
+fun emitNumberConversion(mv: MethodVisitor, from: Atom?, to: Atom?): Boolean {
+    if (from != GroundedType.NUMBER && to != GroundedType.NUMBER) return false
+    if (from == to) return true
+    if (to == GroundedType.NUMBER) {
+        from.primitiveJvmType()?.let { boxJvmPrimitive(mv, it) }
+        return true
+    }
+    when (to) {
+        GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.BOOLEAN ->
+            unwrapReferenceToPrimitive(mv, to as GroundedType)
+        GroundedType.ATOM, GroundedType.EXPRESSION -> {
+            mv.visitMethodInsn(
+                Opcodes.INVOKESTATIC, RuntimeNames.NUMBERS, "asAtom",
+                "(Ljava/lang/Object;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;", false
+            )
+            if (to == GroundedType.EXPRESSION) {
+                mv.visitTypeInsn(Opcodes.CHECKCAST, "net/singularity/jetta/compiler/frontend/ir/Expression")
+            }
+        }
+        else -> {} // another `Object` slot (Any, Nothing): the value fits as it is
+    }
+    return true
 }

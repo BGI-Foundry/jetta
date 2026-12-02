@@ -5,7 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class MettaA1SymbolsTest : GeneratorTestBase() {
+class MettaA1SymbolsTest : EmitterTestBase() {
     // some tests borrowed from https://github.com/trueagi-io/hyperon-experimental/blob/main/python/tests/scripts/a1_symbols.metta
     @Test
     fun `match does not descend into subexpressions`() =

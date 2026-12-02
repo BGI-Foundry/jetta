@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
  * patterns and full structural unification are later steps.) Each test invokes `__main`; a
  * failed `!(assertEqual …)` throws.
  */
-class CaseTest : GeneratorTestBase() {
+class CaseTest : EmitterTestBase() {
 
     @Test
     fun `case falls through a non-matching literal to a variable catch-all`() {

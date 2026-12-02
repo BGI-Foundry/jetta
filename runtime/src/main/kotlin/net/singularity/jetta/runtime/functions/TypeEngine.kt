@@ -1,30 +1,27 @@
 package net.singularity.jetta.runtime.functions
 
 import net.singularity.jetta.compiler.frontend.ir.Atom
-import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
 import net.singularity.jetta.compiler.frontend.ir.Predefined
 import net.singularity.jetta.compiler.frontend.ir.Special
 import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.ir.Variable
+import net.singularity.jetta.compiler.frontend.ir.hasVariable
+import net.singularity.jetta.compiler.frontend.ir.bare
 import net.singularity.jetta.runtime.StateCell
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * MeTTa's runtime type-inference engine (phase D0). MeTTa types are ordinary `Atom` terms
- * (`Number`, `Type`, `Bool`, `%Undefined%`, `Either`, `(Vec $t $x)` …), NOT the erased JVM
- * [net.singularity.jetta.compiler.frontend.ir.GroundedType] layer used by codegen. So the engine
- * works purely over `Symbol`/`Special`/`Variable`/`Grounded`/`Expression` and a list of the
- * `:`-type facts currently in the running program's own space.
+ * MeTTa's runtime type-inference engine. MeTTa types are ordinary `Atom` terms (`Number`,
+ * `%Undefined%`, `(Vec $t $x)` …), not the erased JVM
+ * [net.singularity.jetta.compiler.frontend.ir.GroundedType] layer used by codegen; the engine works
+ * over atoms and the `:` facts of the running program's space.
  *
- * Two shapes:
- *  - [inferType] — the inferred type term of an atom, or `null` when it is ill-typed.
- *  - [unify] — Robinson unification of two type terms over a variable→term substitution.
- *
- * The `get-type` builtin ([net.singularity.jetta.runtime.JettaProgram]) is a thin wrapper: it
- * calls [inferType] with the `&self` atoms and lifts the result into a `List<Atom>` bag (empty =
- * ill-typed = the `()` empty-set the reference suite asserts).
+ *  - [inferType] — the type of an atom (first declaration), or `null` when it is ill-typed.
+ *  - [inferTypes] — every type, as `get-type` answers it (empty bag = ill-typed).
+ *  - [unify] — unification of two terms over a variable→term substitution.
+ *  - [checkApp] — the first positional `BadArgType` of an application.
  */
 object TypeEngine {
 
@@ -55,12 +52,10 @@ object TypeEngine {
     private fun isUndef(a: Atom): Boolean = nameOf(a) == UNDEF_NAME
 
     /**
-     * `Atom` is the meta-type, not a type: a parameter declared `Atom` takes its argument as a
-     * TERM, so neither the argument's inferred type nor even its well-typedness says anything
-     * about whether the call is legal — `(: eqa (-> Atom Atom Type))` accepts `Z` and
-     * `(Add Z Z)` alike. It is deliberately NOT folded into [isUndef]/[unify]: unification is
-     * shared with the pattern paths (`letMatch`, `if-unify`), where a wildcard `Atom` would make
-     * the symbol match any term. Only the two arrow-apply loops consult it.
+     * `Atom` is the meta-type: a parameter declared `Atom` takes its argument as a term, so the
+     * argument's type (even its well-typedness) is not checked. Deliberately not folded into
+     * [isUndef]/[unify], which the pattern paths (`letMatch`, `if-unify`) share — there a wildcard
+     * `Atom` would make the symbol match any term. Only the arrow-apply loops consult it.
      */
     private fun isMetaAtom(t: Atom): Boolean = nameOf(t) == ATOM_META_NAME
 
@@ -70,19 +65,17 @@ object TypeEngine {
     private fun walk(a: Atom, s: Map<String, Atom>): Atom =
         if (a is Variable && s.containsKey(a.name)) walk(s[a.name]!!, s) else a
 
-    /**
-     * Robinson unification. [s] maps a type-variable NAME to its bound term; unification extends
-     * it in place. `%Undefined%` is the gradual-typing wildcard — it unifies with anything and
-     * binds nothing (this is what makes `(: Left (-> %Undefined% Either))` accept any argument).
-     * The occurs-check is omitted: the declared types in the suite are non-recursive in their
-     * variables, and fresh instantiation ([instantiate]) already prevents cross-use capture.
-     */
     private fun boolOf(a: Atom): Boolean? = when (a) {
         is Grounded<*> -> a.value as? Boolean
         is Symbol -> when (a.name) { "True" -> true; "False" -> false; else -> null }
         else -> null
     }
 
+    /**
+     * Robinson unification. [s] maps a variable name to its bound term and is extended in place.
+     * `%Undefined%` is the gradual-typing wildcard: it unifies with anything and binds nothing.
+     * There is no occurs-check; fresh instantiation ([instantiate]) prevents cross-use capture.
+     */
     fun unify(a0: Atom, b0: Atom, s: MutableMap<String, Atom>): Boolean {
         val a = walk(a0, s)
         val b = walk(b0, s)
@@ -99,12 +92,10 @@ object TypeEngine {
             a is Expression && b is Expression ->
                 a.atoms.size == b.atoms.size && a.atoms.indices.all { unify(a.atoms[it], b.atoms[it], s) }
             a is Expression || b is Expression -> false
-            // A MeTTa boolean has two representations, a `Grounded<Boolean>` (computed, or a
-            // literal in code) and the bare symbol read back from DATA — `(superpose (True False))`
-            // yields the symbols. They are one value, as `Assertions.normalize` already has it;
-            // without this, `(case (superpose $y) ((True a) (False b)))` matched nothing.
+            // A boolean is either a `Grounded<Boolean>` or the symbol `True`/`False` read back
+            // from data; they are one value, as in `Assertions.normalize`.
             boolOf(a) != null && boolOf(b) != null -> boolOf(a) == boolOf(b)
-            a is Grounded<*> && b is Grounded<*> -> a.value == b.value
+            a is Grounded<*> && b is Grounded<*> -> a == b
             a is Grounded<*> || b is Grounded<*> -> false
             else -> nameOf(a) != null && nameOf(a) == nameOf(b) // Symbol/Special by text
         }
@@ -119,25 +110,16 @@ object TypeEngine {
     private fun applySubst(a: Atom, s: Map<String, Atom>): Atom {
         val w = walk(a, s)
         return when (w) {
-            is Expression -> reduceGroundedExpr(Expression(atoms = w.atoms.map { applySubst(it, s) }))
+            is Expression -> w.atoms.map { applySubst(it, s) }.let { GroundedOps.applyTo(it) ?: Expression(atoms = it) }
             else -> w
         }
     }
 
     /**
-     * Resolve [a] through the substitution [s] (walk + substitute into sub-terms + grounded
-     * reduction). Public entry point for the Form-2 pattern-`let` runtime helper
-     * ([net.singularity.jetta.runtime.JettaProgram] `letMatch`), which unifies a pattern against a
-     * value with [unify] and then reads each pattern variable's binding back out.
+     * Resolve [a] through the substitution [s] (walk, substitute into sub-terms, reduce grounded
+     * ops). Used after [unify] to read pattern variables' bindings back out (e.g. `letMatch`).
      */
     fun resolve(a: Atom, s: Map<String, Atom>): Atom = applySubst(a, s)
-
-    /** Reduce a 3-element `(op x y)` grounded-op expression to its value, else return it as-is. */
-    private fun reduceGroundedExpr(e: Expression): Atom {
-        if (e.atoms.size != 3) return e
-        val op = nameOf(e.atoms[0]) ?: return e
-        return GroundedOps.apply(op, e.atoms[1], e.atoms[2]) ?: e
-    }
 
     /**
      * Rename every variable in [t] to a globally-fresh name, consistently within [t]. Called on
@@ -155,19 +137,10 @@ object TypeEngine {
         return go(t)
     }
 
-    private fun carriesVariable(a: Atom): Boolean = when (a) {
-        is Variable -> true
-        is Expression -> a.atoms.any { carriesVariable(it) }
-        else -> false
-    }
-
     /**
-     * A declared type, with the answer to "does it need freshening at all?" decided once, when the
-     * index was built. A GROUND type — `(-> Atom Atom Atom)`, `Nat`, `(List Nat)` — has no variable
-     * to rename, yet [instantiate] rebuilt it node by node on every fetch, and inference fetches
-     * the head's type once per call and each leaf's once per inference. It is handed back as it
-     * sits in the space: `unify` only reads a type term and `applySubst` builds anew, so nobody
-     * mutates the shared one.
+     * A declared type, with "does it need freshening?" decided once when the index is built. A
+     * ground type is handed back shared, without [instantiate]: `unify` only reads a type term and
+     * `applySubst` builds anew, so nobody mutates it.
      */
     private class Decl(val type: Atom, val ground: Boolean)
 
@@ -192,10 +165,8 @@ object TypeEngine {
 
     /**
      * Built-in operator arrow types. Arithmetic and ordering are numeric (`(-> Number Number …)`).
-     * Equality `==`/`!=` is polymorphic-homogeneous `(-> $t $t Bool)` — both operands must share a
-     * type — matching hyperon, so `(== 5 "S")` / `(== SocratesIsHuman SamIsMortal)` are `BadArgType`
-     * at position 2 (the second operand, once `$t` binds to the first). A globally-fresh `$t` per
-     * call keeps its variable from colliding with any variable in the checked arguments.
+     * Equality `==`/`!=` is `(-> $t $t Bool)` as in hyperon, so `(== 5 "S")` is `BadArgType` at
+     * position 2. A fresh `$t` per call avoids colliding with variables in the checked arguments.
      */
     private fun builtinType(op: String): Atom? = when (op) {
         "+", "-", "*", "/", "div", "%", "mod" -> arrow(NUMBER, NUMBER, NUMBER)
@@ -203,10 +174,8 @@ object TypeEngine {
         "==", "!=" -> Variable("_eqT#${freshCounter.incrementAndGet()}").let { arrow(it, it, BOOL) }
         "and", "or", "xor" -> arrow(BOOL, BOOL, BOOL)
         "not" -> arrow(BOOL, BOOL)
-        // The state signatures, verbatim from hyperon's stdlib. They are what makes a state's
-        // type `(StateMonad <type of its content>)` and what makes `change-state!` reject a value
-        // of a different type than the one the state was created with (`(BadArgType 2 …)`) —
-        // the tvar binds to the content type at parameter 1 and constrains parameter 2.
+        // State signatures, verbatim from hyperon's stdlib: a state is `(StateMonad <content type>)`,
+        // and `change-state!` rejects a value of another type (`(BadArgType 2 …)`).
         "new-state" -> freshStateVar().let { arrow(it, stateMonad(it)) }
         "get-state" -> freshStateVar().let { arrow(stateMonad(it), it) }
         "change-state!" -> freshStateVar().let { arrow(stateMonad(it), it, stateMonad(it)) }
@@ -255,24 +224,14 @@ object TypeEngine {
 
     /**
      * Every `:` fact, indexed by its subject — leaf subjects (`(: Z Nat)`) apart from compound ones
-     * (`(: (A B) PairAB)`), because inference consults them at different points.
+     * (`(: (A B) PairAB)`). Type checking runs on every call of a declared function, so neither
+     * lookup may scan the space.
      *
-     * Neither lookup may cost a scan of the space. Type checking runs on every call of a
-     * `:`-declared function and on every leaf it infers, and most of those leaves are data whose
-     * head is declared NOWHERE — the shape that used to scan all the way to the end and find
-     * nothing, three times per `deriv` rewrite. That is what made a meaningful check grow with the
-     * space, and what let the auto-imported library's 301 atoms stretch it.
-     *
-     * The cache holds ONE index and is keyed by the list's length together with the IDENTITY of its
-     * first and last atom. Length alone is not enough — this object is global and a program's
-     * modules, a REPL's successive spaces and a JIT-eval'd fragment all reach it, and two different
-     * spaces of equal size would then read each other's declarations (measured: seven test failures
-     * the moment the leaf lookup started using the count-keyed cache the compound one had, where
-     * collisions were invisible only because compound declarations are rare). Identity makes the
-     * key exact for every way a space actually changes: `add-atom` appends a NEW object, `remove`
-     * shortens, `import!` appends, and a watermark prefix is a sublist over the same objects.
-     * `putIfAbsent` keeps the FIRST declaration of a subject — what the linear scan it replaces
-     * returned, and what the watermark ordering of the space means.
+     * The cache holds one index, keyed by the list's length plus the identity of its first and last
+     * atom. Length alone is not enough: this object is global, and two different spaces of equal
+     * size would read each other's declarations. Identity makes the key exact for every way a space
+     * changes (`add-atom`/`import!` append new objects, `remove` shortens, a watermark prefix is a
+     * sublist). `putIfAbsent` keeps a subject's first declaration, as space order requires.
      */
     private fun declarations(atoms: List<Atom>): Declarations {
         val cached = decls
@@ -290,7 +249,7 @@ object TypeEngine {
             if (nameOf(a.atoms[0]) != Predefined.TYPE) continue
             val subject = a.atoms[1]
             val declared = a.atoms[2]
-            val decl = Decl(declared, !carriesVariable(declared))
+            val decl = Decl(declared, !declared.hasVariable())
             (if (subject is Expression) compound else leaf).putIfAbsent(subject, decl)
             (if (subject is Expression) compoundAll else leafAll)
                 .getOrPut(subject) { mutableListOf() }.add(decl)
@@ -312,21 +271,18 @@ object TypeEngine {
      * arguments all mean ill-typed (`null`).
      */
     fun inferType(atom: Atom, atoms: List<Atom>): Atom? {
-        val a = if (atom is BoundAtom) atom.atom else atom
+        val a = atom.bare()
         return when (a) {
-            // A live state atom is typed by what it currently HOLDS, so a state created from a
-            // `:`-declared value carries that declared type: `(get-type &state-token)` is
-            // `(StateMonad PairAB)` when the cell holds `(A B)` and `(: (A B) PairAB)` is in
-            // scope. Needs the `:` facts, so it cannot live in the literal table.
+            // A state atom is typed by what it currently holds: `(StateMonad PairAB)` for a cell
+            // holding `(A B)` with `(: (A B) PairAB)` in scope.
             is Grounded<*> -> when (val v = a.value) {
                 is StateCell -> inferType(v.value, atoms)?.let { stateMonad(it) }
                 else -> typeOfLiteral(a)
             }
             is Variable -> UNDEF
             is Symbol, is Special -> typeOfSymbol(a, atoms)
-            // Reading the expression as an application first; only a form that is not a
-            // well-typed application — `(A B)`, a bare data pair — asks whether some `:` fact
-            // types it verbatim (see [compoundType]).
+            // Read as an application first; only a form that is not a well-typed application
+            // asks whether some `:` fact types it verbatim.
             is Expression -> inferApp(a, atoms)
                 ?: compoundType(a, atoms)
             else -> UNDEF
@@ -336,11 +292,10 @@ object TypeEngine {
     private fun inferApp(a: Expression, atoms: List<Atom>): Atom? {
         if (a.atoms.isEmpty()) return UNDEF
         val head = a.atoms[0]
-        // A view, not a copy: `inferApp` runs on every argument of every checked call, and the
-        // list it used to allocate here was pure garbage — it is only read.
+        // A view, not a copy: this runs on every argument of every checked call.
         val args = a.atoms.subList(1, a.atoms.size)
 
-        // `=`-equality typing (d4): `(= x y)` is well-typed (type `%Undefined%`) iff both sides
+        // `=`-equality typing: `(= x y)` is well-typed (type `%Undefined%`) iff both sides
         // have a type and those types unify; otherwise ill-typed. Equalities are of Atom type in
         // hyperon, which unifies with anything — modelled here as the `%Undefined%` result.
         if (nameOf(head) == Predefined.PATTERN && args.size == 2) {
@@ -368,18 +323,13 @@ object TypeEngine {
     }
 
     /**
-     * EVERY type of [atom], as `get-type` answers it — a bag, in the reference's order.
-     *
-     * [inferType] commits to a subject's FIRST `:` declaration, which is what the type check
-     * wants and what keeps it cheap; the reference's `get-type` is non-deterministic instead. A
-     * symbol declared twice, `(: blacksmith (-> Metal Sword))` and `(: blacksmith (-> Metal
-     * Paperclip))`, has both types; an application gets one type per way its head's and
-     * arguments' types unify; and an expression whose head is not a function is a TUPLE, typed by
-     * the tuple of its elements' types — `(iron blacksmith)` is `(Metal (-> Metal Sword))` and
-     * `(Metal (-> Metal Paperclip))` (corpus `recursive_types`). An empty bag is ill-typed.
+     * Every type of [atom], as `get-type` answers it — a bag, in the reference's order. Unlike
+     * [inferType] (first declaration only), a symbol declared twice has both types, an application
+     * gets one type per way its head's and arguments' types unify, and an expression whose head is
+     * not a function is a tuple typed by its elements' types. An empty bag is ill-typed.
      */
     fun inferTypes(atom: Atom, atoms: List<Atom>): List<Atom> {
-        val a = if (atom is BoundAtom) atom.atom else atom
+        val a = atom.bare()
         return when (a) {
             is Grounded<*>, is Variable -> listOfNotNull(inferType(a, atoms))
             is Symbol, is Special -> {
@@ -401,10 +351,9 @@ object TypeEngine {
         val functionTypes = headTypes.filter { isArrow(it) }
         if (functionTypes.isEmpty()) {
             if (args.isEmpty()) return headTypes
-            // Not an application: a tuple, typed element by element — but only when EVERY element
-            // has a known type. One `%Undefined%` element makes the whole tuple `%Undefined%`, as
-            // the reference answers it: `(iron gold)` is `(Metal Metal)`, `(iron foo)` and
-            // `(Cons 1 Nil)` are `%Undefined%` (measured against hyperon's metta-repl).
+            // A tuple, typed element by element; one `%Undefined%` element makes the whole tuple
+            // `%Undefined%`, as in the reference: `(iron gold)` is `(Metal Metal)`, `(iron foo)`
+            // is `%Undefined%`.
             return a.atoms.fold(listOf(emptyList<Atom>())) { acc, element ->
                 val options = inferTypes(element, atoms)
                 acc.flatMap { prefix -> options.map { prefix + it } }
@@ -428,7 +377,7 @@ object TypeEngine {
         return out
     }
 
-    // --- eval-time type checking (D2) ------------------------------------------------------
+    // --- eval-time type checking ----------------------------------------------------------
 
     /**
      * A positional argument type-mismatch in an application, in the shape the reference suite
@@ -442,16 +391,12 @@ object TypeEngine {
     /**
      * Type-check an application `(f a…)` against the `:` facts in [atoms], returning the FIRST
      * argument mismatch as a [TypeError], or `null` when it is well-typed / not a checkable
-     * application. Mirrors [inferApp]'s arrow-apply loop but reports *where* unification fails
-     * instead of collapsing to `null`. Used by the eval-time `BadArgType` paths (D2.2+).
-     *
-     * Non-applications, a non-arrow head, an arity mismatch, or an argument that is itself
-     * ill-typed all yield `null` — none of those is a positional [TypeError] (arity/ill-typed
-     * are handled as plain "unreduced/`()`" elsewhere; a deeper error propagates from that arg's
-     * own check).
+     * application. Mirrors [inferApp]'s arrow-apply loop but reports where unification fails.
+     * A non-arrow head, an arity mismatch, or an ill-typed argument yields `null`: none of those
+     * is a positional error.
      */
     fun checkApp(atom: Atom, atoms: List<Atom>): TypeError? {
-        val a = if (atom is BoundAtom) atom.atom else atom
+        val a = atom.bare()
         if (a !is Expression || a.atoms.isEmpty()) return null
         val head = a.atoms[0]
         val args = a.atoms.subList(1, a.atoms.size)

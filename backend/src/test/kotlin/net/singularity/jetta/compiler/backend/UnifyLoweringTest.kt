@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
  * wrong — an empty result bag silently satisfies nothing, and that is exactly how the
  * variable-headed pattern bug below hid.
  */
-class UnifyLoweringTest : GeneratorTestBase() {
+class UnifyLoweringTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

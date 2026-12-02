@@ -1,6 +1,7 @@
 package net.singularity.jetta.runtime.space
 
 import net.singularity.jetta.compiler.frontend.ir.Expression
+import net.singularity.jetta.runtime.space.atoms.SAtom
 import net.singularity.jetta.runtime.space.atoms.SExpression
 import net.singularity.jetta.runtime.space.atoms.toAtom
 import net.singularity.jetta.runtime.space.atoms.toSAtom
@@ -13,7 +14,9 @@ import java.util.UUID
  */
 object IndexSerializer {
     private val MAGIC = byteArrayOf('J'.code.toByte(), 'T'.code.toByte(), 'S'.code.toByte(), 'I'.code.toByte())
-    private const val VERSION: Byte = 2  // Version 2 for packed index format
+    /** 3: each match carries its space-variable substitutions. 2 (without them) is still read. */
+    private const val VERSION: Byte = 3
+    private const val VERSION_WITHOUT_SUBSTITUTIONS: Byte = 2
 
     /** On-disk sentinel for a match slot that binds no store position (see [PackedMatch]). */
     private const val UNBOUND_STORE_INDEX = -1
@@ -23,12 +26,14 @@ object IndexSerializer {
      *
      * Format:
      * - Magic number (4 bytes): "JTSI"
-     * - Version (1 byte): 0x02
+     * - Version (1 byte): 0x03
      * - Space ID (16 bytes): UUID
      * - Index ID (String)
      * - Pattern (SExpression)
      * - Variable Schema (variable count + names)
      * - Packed Matches (match count + packed bindings)
+     * - Space-variable substitutions, per match (count + name/SAtom pairs): a stored fact's own
+     *   variables bound by the pattern, `(foo $y $y)` queried by `(foo baz $z)` giving `$y := baz`
      */
     fun serialize(
         indexer: IndexerImpl,
@@ -38,29 +43,24 @@ object IndexSerializer {
     ) {
         val writer = BinaryWriter()
 
-        // Write header
         MAGIC.forEach { writer.writeByte(it) }
         writer.writeByte(VERSION)
 
-        // Write space ID
         writer.writeLong(spaceId.mostSignificantBits)
         writer.writeLong(spaceId.leastSignificantBits)
 
-        // Write index ID
         writer.writeString(indexId)
 
-        // Write pattern
         val sPattern = indexer.pattern.toSAtom() as SExpression
         SAtomSerializer.write(writer, sPattern)
 
-        // Get packed index
         val packedIndex = indexer.getPackedIndex()
 
-        // Write variable schema
         writeVariableSchema(writer, packedIndex.schema)
 
-        // Write packed matches
         writePackedMatches(writer, packedIndex)
+
+        writeSpaceVarSubstitutions(writer, packedIndex)
 
         Files.write(outputPath, writer.toByteArray())
     }
@@ -78,19 +78,16 @@ object IndexSerializer {
     fun deserialize(bytes: ByteArray, expectedSpaceId: UUID): IndexerImpl {
         val reader = BinaryReader(bytes)
 
-        // Verify magic number
         val magic = ByteArray(4) { reader.readByte() }
         if (!magic.contentEquals(MAGIC)) {
             throw IllegalArgumentException("Invalid magic number. Not a Jetta Index file.")
         }
 
-        // Read version
         val version = reader.readByte()
-        if (version != VERSION) {
+        if (version != VERSION && version != VERSION_WITHOUT_SUBSTITUTIONS) {
             throw IllegalArgumentException("Unsupported index version: $version. Expected: $VERSION")
         }
 
-        // Read and verify space ID
         val mostSigBits = reader.readLong()
         val leastSigBits = reader.readLong()
         val spaceId = UUID(mostSigBits, leastSigBits)
@@ -102,17 +99,13 @@ object IndexSerializer {
         // Read index ID (for validation/logging)
         val indexId = reader.readString()
 
-        // Read pattern
         val sPattern = SAtomSerializer.read(reader) as SExpression
         val pattern = sPattern.toAtom() as Expression
 
-        // Create indexer
         val indexer = IndexerImpl(pattern)
 
-        // Read variable schema
         val schema = readVariableSchema(reader)
 
-        // Read packed matches
         val matches = readPackedMatches(reader, schema)
 
         // Restore packed index into indexer
@@ -122,6 +115,17 @@ object IndexSerializer {
         val packedMatchesList = packedMatchesField.get(indexer) as MutableList<PackedMatch>
         packedMatchesList.clear()
         packedMatchesList.addAll(matches)
+
+        // Without them a match against a fact holding variables resolved to the fact's variable,
+        // `$y`, where the live index answers what the pattern bound it to.
+        if (version == VERSION) {
+            val substitutionsField = IndexerImpl::class.java.getDeclaredField("spaceVarSubstitutions")
+            substitutionsField.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val substitutions = substitutionsField.get(indexer) as MutableList<Map<String, SAtom>>
+            substitutions.clear()
+            substitutions.addAll(readSpaceVarSubstitutions(reader, matches.size))
+        }
 
         return indexer
     }
@@ -145,24 +149,18 @@ object IndexSerializer {
         for (i in 0 until packedIndex.size()) {
             val match = packedIndex.getMatch(i)
 
-            // Write each binding in the match
             for (varIndex in 0 until match.size()) {
                 val binding = match.getBinding(varIndex)
 
                 if (binding == null) {
-                    // An unbound slot (see PackedMatch) has no store position to record.
-                    // UNBOUND_STORE_INDEX plus a zero-length path keeps the record
-                    // fixed-width, and no real storeIndex is ever negative, so a file
-                    // written before this sentinel existed reads back unchanged.
+                    // An unbound slot (see PackedMatch): sentinel index plus a zero-length path.
                     writer.writeInt(UNBOUND_STORE_INDEX)
                     writer.writeInt(0)
                     continue
                 }
 
-                // Write store index
                 writer.writeInt(binding.storeIndex)
 
-                // Write atom path
                 writer.writeInt(binding.atomPath.size)
                 binding.atomPath.forEach { pathElement ->
                     writer.writeInt(pathElement)
@@ -171,15 +169,30 @@ object IndexSerializer {
         }
     }
 
+    private fun writeSpaceVarSubstitutions(writer: BinaryWriter, packedIndex: PackedIndex) {
+        for (i in 0 until packedIndex.size()) {
+            val subs = packedIndex.getSpaceVarSubstitutions(i)
+            writer.writeInt(subs.size)
+            subs.forEach { (name, atom) ->
+                writer.writeString(name)
+                SAtomSerializer.write(writer, atom)
+            }
+        }
+    }
+
+    private fun readSpaceVarSubstitutions(reader: BinaryReader, matchCount: Int): List<Map<String, SAtom>> =
+        List(matchCount) {
+            val count = reader.readInt()
+            buildMap(count) { repeat(count) { put(reader.readString(), SAtomSerializer.read(reader)) } }
+        }
+
     private fun readPackedMatches(reader: BinaryReader, schema: VariableSchema): List<PackedMatch> {
         val matchCount = reader.readInt()
 
         return List(matchCount) {
             val bindings = Array<PackedBinding?>(schema.size()) {
-                // Read store index
                 val storeIndex = reader.readInt()
 
-                // Read atom path
                 val pathLength = reader.readInt()
                 val atomPath = IntArray(pathLength) { reader.readInt() }
 

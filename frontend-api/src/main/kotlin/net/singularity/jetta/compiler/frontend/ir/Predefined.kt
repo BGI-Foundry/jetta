@@ -1,5 +1,7 @@
 package net.singularity.jetta.compiler.frontend.ir
 
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.contract
 
 object Predefined {
     const val ANNOTATION = "@"
@@ -37,8 +39,29 @@ object Predefined {
     const val FORCE = "__force"
     /** A call to a head whose only rule is added to the space at run time — `FunctionRewriter.dynamicHeads`. */
     const val REDUCE = "__reduce"
+    /** Minimal MeTTa's one-step `eval`. */
+    const val EVAL = "eval"
+    /** `eval` of a rule-defined application, taken as ONE rewrite — `FunctionRewriter.steppedEvalHeads`. */
+    const val EVAL_STEP = "__eval-step"
     /** `superpose` over an EVALUATED argument — the union `FunctionRewriter.unionSuperpose` builds. */
     const val SUPERPOSE_VALUE = "__superpose"
+
+    /** The grounded arithmetic operators, whose result is a number. */
+    val ARITHMETIC_OPS = setOf(PLUS, MINUS, TIMES, DIVIDE, DIV, MOD)
+
+    /**
+     * Non-determinism barriers: grounded functions that consume the whole bag of each argument
+     * (`assertEqual` compares bags as multisets). A multivalued call in their argument position is
+     * passed as a List rather than lifted into a map/flat-map.
+     */
+    val BARRIER_FUNCTIONS = setOf("collapse", "collapse-bind", "assertEqual", "assertEqualToResult", "msort", "once", "unique")
+}
+
+/** The name of an operator head, whether it is stored as a [Special] or a [Symbol]. */
+fun Atom?.operatorName(): String? = when (this) {
+    is Special -> value
+    is Symbol -> name
+    else -> null
 }
 
 object PredefinedAtoms {
@@ -56,16 +79,25 @@ object PredefinedAtoms {
     val QUOTE = Special(Predefined.QUOTE)
 }
 
+/** The compiler's internal quote head, a [Special]: a source `(quote X)` becomes one of these. */
+fun Atom?.isQuoteHead(): Boolean = this == PredefinedAtoms.QUOTE
+
+/** A quote head in either spelling: the internal [Special] or a `quote` [Symbol] still in source form. */
+fun Atom?.isAnyQuoteHead(): Boolean = this == PredefinedAtoms.QUOTE || (this as? Symbol)?.name == Predefined.QUOTE
+
+/** `(quote X)` under the internal quote head. */
+@OptIn(ExperimentalContracts::class)
+fun Atom?.isQuoteForm(): Boolean {
+    contract { returns(true) implies (this@isQuoteForm is Expression) }
+    return this is Expression && atoms.size == 2 && atoms[0] == PredefinedAtoms.QUOTE
+}
+
 /**
- * True when this expression applies a grounded operator to a number of operands it cannot take.
- * Almost always a PARTIAL APPLICATION on its way to a higher-order function — `(mymap (== 1) …)`
- * passes `==` with one operand, to be completed later by variable-head dispatch.
+ * True when this expression applies a grounded operator to a number of operands it cannot take —
+ * usually a partial application passed to a higher-order function, like `(mymap (== 1) …)`.
  *
- * Such a form is DATA. Every place that reacts to a grounded operator — the resolver's `Special`
- * branches, `CanonicalFormRewriter`'s `if` handling, codegen's operator dispatch — immediately
- * destructures a fixed shape, so each has to agree on when the shape is absent; that is why this
- * lives beside [Predefined] rather than in any one pass. Operators not listed are variadic and
- * have no shape to check (`seq`, `run-seq!`, `map?`, `quote`, the annotation heads).
+ * Such a form is DATA. The resolver, `CanonicalFormRewriter` and codegen all destructure operator
+ * shapes, so they share this one test. Operators not listed are variadic.
  */
 fun Expression.isMisappliedSpecial(): Boolean {
     val op = (atoms.firstOrNull() as? Special)?.value ?: return false

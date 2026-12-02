@@ -10,31 +10,24 @@ import java.nio.file.Path
 /**
  * Compile-time pluggable storage shape.
  *
- * The shipping strategy is [DeepCopyStrategy], which produces per-module `.jtsf`
- * artefacts whose effective space is the importer's own atoms plus a deep-clone view
- * of every transitively-`&self`-imported module's own atoms. The shape exists so a
- * future alias / copy-on-write / etc. strategy can plug in without re-touching the
- * compiler core: see [AliasStrategy] for the placeholder.
+ * The shipping strategy is [DeepCopyStrategy]: one `.jtsf` per module holding only its own
+ * atoms, with `import!` copying at run time. [AliasStrategy] is a placeholder for an
+ * alternative.
  *
- * The runtime-side counterpart of this dispatch lives in `JettaProgram.init`, which
- * reads `manifest.kind` and acts on the strategy-specific `ManifestExtension`.
+ * The runtime counterpart is `JettaProgram.init`, which reads `manifest.kind` and acts on
+ * the strategy-specific `ManifestExtension`.
  */
 sealed interface StorageStrategy {
     /** Identifier persisted in the manifest so `init` knows which loader to dispatch. */
     val kind: String
 
     /**
-     * Produce per-source effective spaces ready for serialization. Receives:
-     *  - [userSources]: the entry programs the user passed to the compiler
+     * Produce a ready-to-serialize [Space] for every compiled source, user entries and
+     * imported modules alike.
+     *  - [userSources]: the entry programs
      *  - [cache]: the ImportResolutionPass cache (knows transitive imports)
-     *  - [atomsBySource]: each source's own top-level facts (collected by the
-     *    `FunctionRewriter`'s ownAtomsCollector during the rewriter pass)
-     *  - [importsBySource]: for each source, the canonical paths it directly
-     *    `&self`-imports
-     *
-     * Returns a `Map<ParsedSource, Space>` giving each compiled source its own
-     * ready-to-serialize [Space]. Both user sources and imported modules from the
-     * cache are populated.
+     *  - [atomsBySource]: each source's own top-level facts
+     *  - [importsBySource]: for each source, the canonical paths it directly imports
      */
     fun computeSpaces(
         userSources: List<ParsedSource>,
@@ -45,8 +38,7 @@ sealed interface StorageStrategy {
 
     /**
      * Build the manifest extension for [source]. For DeepCopy this lists every
-     * transitively-imported module so the runtime can pre-load their `.jtsf` blobs
-     * into the registry. For Alias (future) this lists the alias names.
+     * transitively-imported module so the runtime can pre-load their `.jtsf` blobs.
      */
     fun manifestExtensionFor(
         source: ParsedSource,

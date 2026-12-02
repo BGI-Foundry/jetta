@@ -23,8 +23,8 @@ import org.objectweb.asm.commons.LocalVariablesSorter
  *   REPL / JIT-eval paths, where runtime rule redefinition and space mutation would stale the
  *   cache (needs SwitchPoint epoch invalidation, not yet implemented).
  */
-class Generator(
-    val generateMain: Boolean = false,
+class Emitter(
+    val emitMain: Boolean = false,
     private val spaceNameOverride: String? = null,
     private val autoTable: Boolean = false,
     /**
@@ -36,8 +36,8 @@ class Generator(
     private val spaceAtomCount: Int? = null,
     private val spaceContentHash: String? = null,
     /**
-     * Names of functions carrying an explicit `(: f (-> …))` type declaration in this module's
-     * space — the D2.3 eval-time-type-check opt-in set threaded to each [FunctionGenerator].
+     * Names with an explicit `(: f …)` declaration in this module's space: the functions that
+     * get the eval-time type-check prologue in [FunctionEmitter].
      */
     private val declaredTypeNames: Set<String> = emptySet(),
     /**
@@ -50,15 +50,12 @@ class Generator(
 ) {
     private var lambdaCount = 1
 
-    fun generate(source: ParsedSource): List<CompilationResult> {
+    fun emit(source: ParsedSource): List<CompilationResult> {
         lambdaCount = 1
         val cw = ClassWriter(COMPUTE_MAXS or COMPUTE_FRAMES)
         val className = source.getJvmClassName()
-        // The simple class name normally doubles as the module's space name: every match
-        // call site generated below bakes this string in via LDC so the runtime registry
-        // can route the call to the right space. [spaceNameOverride] decouples the two —
-        // used by JIT-eval to give a uniquely-named synthetic class the CALLER's space
-        // name, so eval'd `&self`/match/dispatch route to the running program's live space.
+        // The simple class name doubles as the module's space name, baked into every space call
+        // site. JIT-eval overrides it so a synthetic class uses the caller's live space.
         val moduleSpaceName = spaceNameOverride ?: className.substringAfterLast('/')
         cw.visit(
             Constants.JVM_TARGET_VERSION,
@@ -70,10 +67,8 @@ class Generator(
         )
         cw.visitSource(source.filename, null)
 
-        // Pass 1: discover lambdas and assign each a method name on the enclosing
-        // class. Names must be set before any FunctionGenerator runs so that nested
-        // lambda creation sites (in another lambda's body or in user code) can
-        // resolve `lambda.resolvedMethodName`.
+        // Pass 1: name every lambda's method before any FunctionEmitter runs, so creation
+        // sites can resolve `lambda.resolvedMethodName`.
         val lambdas = findLambdas(source).toList()
         lambdas.forEach { (name, lambda) -> lambda.resolvedMethodName = name }
 
@@ -88,17 +83,14 @@ class Generator(
 
         source.code.forEach { node ->
             when (node) {
-                // A definition shadowed by a builtin of the same name is not emitted: no call site
-                // can link to it (resolution prefers the builtin), and an unreachable method can
-                // still fail verification — which kills the whole class. The rule stays in the
-                // space, so the reflective path is unchanged. See Context.markDefinitionsShadowedByRuntime.
+                // A definition shadowed by a same-named builtin is not emitted: nothing links to it,
+                // and an unreachable method could still fail verification for the whole class. The
+                // rule stays in the space. See Context.markDefinitionsShadowedByRuntime.
                 is FunctionDefinition -> if (node.isShadowedByRuntime()) Unit else {
                     val access = Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
                     val desc = node.getJvmDescriptor()
-                    // A memoized function is emitted as a wrapper `name` (memo cache keyed on
-                    // its boxed args) delegating to `name$impl` on a miss. The body is generated
-                    // unchanged into `name$impl`; its recursive calls still target `name` (the
-                    // wrapper), so the recursion is memoized. See emitMemoWrapper.
+                    // A memoized function becomes a wrapper `name` over the body in `name$impl`;
+                    // recursive calls target the wrapper, so the recursion is memoized.
                     val bodyMethodName = if (node.name in memoized) node.name + "\$impl" else node.name
                     if (node.name in memoized) {
                         emitMemoWrapper(cw, className, node, desc)
@@ -117,13 +109,13 @@ class Generator(
                     if (node.name == FunctionRewriter.MAIN) {
                         mv.visitLdcInsn(moduleSpaceName)
                         if (spaceAtomCount != null && spaceContentHash != null) {
-                            // init(name, expectedAtomCount, expectedContentHash) — verifies the
-                            // loaded .jtsf/manifest carries this program's space fingerprint.
+                            // init(name, expectedAtomCount, expectedContentHash) verifies the
+                            // loaded artifacts carry this program's space fingerprint.
                             mv.visitLdcInsn(spaceAtomCount)
                             mv.visitLdcInsn(spaceContentHash)
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/JettaProgram",
+                                RuntimeNames.JETTA_PROGRAM,
                                 "init",
                                 "(Ljava/lang/String;ILjava/lang/String;)V",
                                 false
@@ -131,17 +123,17 @@ class Generator(
                         } else {
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/JettaProgram",
+                                RuntimeNames.JETTA_PROGRAM,
                                 "init",
                                 "(Ljava/lang/String;)V",
                                 false
                             )
                         }
                     }
-                    FunctionGenerator(
-                        mv, node, true, null, moduleSpaceName, className, declaredTypeNames, declaredArrowNames,
-                    ).generate()
-                    if (generateMain && node.name == FunctionRewriter.MAIN) {
+                    FunctionEmitter(
+                        mv, node, moduleSpaceName, className, declaredTypeNames, declaredArrowNames,
+                    ).emit()
+                    if (emitMain && node.name == FunctionRewriter.MAIN) {
                         val mainDesc = node.getJvmDescriptor()
                         val mv = cw.visitMethod(
                             Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC,
@@ -150,30 +142,26 @@ class Generator(
                             null,
                             null
                         )
-                        // `__main` runs on a deep-stacked thread rather than directly: minimal
-                        // MeTTa is continuation-passing, so its recursion depth is the program's
-                        // iteration count (hyperon's own `he_minimalmetta` recurses 70000 times)
-                        // and a default JVM stack overflows around a thousand. See
-                        // [net.singularity.jetta.runtime.DeepStack]; `-Djetta.stackSize=0`
-                        // restores the direct call.
+                        // `__main` runs on a deep-stacked thread: minimal MeTTa is
+                        // continuation-passing, so recursion depth equals iteration count. See
+                        // runtime DeepStack; `-Djetta.stackSize=0` restores the direct call.
                         mv.visitLdcInsn(className.replace('/', '.'))
                         val callBound = staticMaxStackDepth(source)
                         if (callBound == null) {
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/DeepStack",
+                                RuntimeNames.DEEP_STACK,
                                 "runMain",
                                 "(Ljava/lang/String;)V",
                                 false,
                             )
                         } else {
-                            // The program asked to bound its own recursion, and the bound is a
-                            // literal — so the thread's stack can be sized for it at compile time
-                            // and the JVM does the counting for free. See [staticMaxStackDepth].
+                            // A literal recursion bound: size the thread's stack for it, so the
+                            // JVM does the counting. See [staticMaxStackDepth].
                             mv.visitLdcInsn(callBound)
                             mv.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                "net/singularity/jetta/runtime/DeepStack",
+                                RuntimeNames.DEEP_STACK,
                                 "runMain",
                                 "(Ljava/lang/String;I)V",
                                 false,
@@ -194,14 +182,10 @@ class Generator(
      * The recursion bound this program asks for, when the compiler can know it: the value of a
      * `(pragma! max-stack-depth <literal>)` run. `null` means "nothing to size for".
      *
-     * Narrow ON PURPOSE. A thread's stack size is fixed when the thread starts, before any run
-     * executes, so only a bound that is knowable statically can be enforced this way — and a
-     * program that sets the pragma TWICE (the reference's own test sets 21 and then 0) has a bound
-     * that varies over its lifetime, which one stack size cannot express. So: exactly one
-     * `max-stack-depth` pragma, a positive integer literal, or nothing. Every other case keeps the
-     * default stack, and `Errors.stackOverflow` still answers the reference's error term whenever
-     * the runtime bound is non-zero — the semantics does not depend on this optimisation, only
-     * how SOON the bound bites.
+     * Narrow on purpose: the stack size is fixed when the thread starts, so only exactly one
+     * `max-stack-depth` pragma with a positive integer literal qualifies. Otherwise the default
+     * stack is kept; `Errors.stackOverflow` still answers the reference's error term whenever the
+     * runtime bound is non-zero, so only how soon the bound bites depends on this.
      */
     private fun staticMaxStackDepth(source: ParsedSource): Int? {
         val values = source.code
@@ -219,20 +203,6 @@ class Generator(
 
     // --- auto-tabling -------------------------------------------------------------------
 
-    // Grounded ops that read mutable state or have effects / non-determinism: a function
-    // calling any of these is NOT memoizable (its result isn't a pure function of its args).
-    private val impureGrounded = setOf(
-        // `println!` carries the reference interpreter's name; `print` was never registered at all,
-        // so its entry here was dead.
-        "match", "matchEval", "println!", "random", "seed", "generate",
-        "superpose", "collapse", "eval", "assertEqual", "assertEqualToResult",
-        "add-atom!", "remove-atom!", "new-space", "bind!", "get-state", "new-state",
-        "change-state!", "get-type", "import!", "pragma!", "get-doc", "help!", "letMatch",
-        "ifEqual",
-        "unifyMatch",
-        "set-watermark!", "nop",
-    )
-
     // Types we can use as a hashable memo key / box as a cached value.
     private val keyable = setOf(GroundedType.INT, GroundedType.LONG, GroundedType.DOUBLE, GroundedType.BOOLEAN)
 
@@ -246,15 +216,8 @@ class Generator(
     private fun computeMemoizable(functions: List<FunctionDefinition>): Set<String> {
         val byName = functions.associateBy { it.name }
 
-        fun bodyPure(atom: Atom): Boolean = when (atom) {
-            is Match, is Lambda -> false
-            is Expression -> {
-                val head = (atom.atoms.firstOrNull() as? Symbol)?.name
-                if (head != null && head in impureGrounded) false
-                else atom.atoms.all { bodyPure(it) }
-            }
-            else -> true
-        }
+        fun bodyPure(atom: Atom): Boolean =
+            !atom.anyInExpressions { it is Match || it is Lambda || it.headName() in IMPURE_EXTERNALS }
 
         fun localOk(f: FunctionDefinition): Boolean =
             !f.name.startsWith("__") &&
@@ -266,7 +229,7 @@ class Generator(
 
         fun callees(atom: Atom, acc: MutableSet<String>) {
             if (atom is Expression) {
-                (atom.atoms.firstOrNull() as? Symbol)?.name?.let { if (it in byName) acc.add(it) }
+                atom.headName()?.let { if (it in byName) acc.add(it) }
                 atom.atoms.forEach { callees(it, acc) }
             }
         }
@@ -307,12 +270,12 @@ class Generator(
         val valTmp = paramsWidth + 1
 
         // key = java.util.Arrays.asList(box(p0), box(p1), …)
-        pushInt(mv, params.size)
+        emitLoadInt(mv, params.size)
         mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
         var slot = 0
         params.forEachIndexed { i, t ->
             mv.visitInsn(Opcodes.DUP)
-            pushInt(mv, i)
+            emitLoadInt(mv, i)
             loadPrim(mv, t, slot)
             boxIfNeeded(mv, t)
             mv.visitInsn(Opcodes.AASTORE)
@@ -353,9 +316,6 @@ class Generator(
 
     private fun primWidth(t: GroundedType) = if (t == GroundedType.LONG || t == GroundedType.DOUBLE) 2 else 1
 
-    private fun pushInt(mv: MethodVisitor, v: Int) =
-        if (v in 0..5) mv.visitInsn(Opcodes.ICONST_0 + v) else mv.visitIntInsn(Opcodes.BIPUSH, v)
-
     private fun loadPrim(mv: MethodVisitor, t: GroundedType, slot: Int) = when (t) {
         GroundedType.INT, GroundedType.BOOLEAN -> mv.visitVarInsn(Opcodes.ILOAD, slot)
         GroundedType.LONG -> mv.visitVarInsn(Opcodes.LLOAD, slot)
@@ -379,8 +339,7 @@ class Generator(
         val result = mutableMapOf<String, Lambda>()
         source.code.forEach {
             val def = (it as FunctionDefinition)
-            // Skip the bodies of shadowed definitions — their lambdas would be emitted as dead
-            // methods that can fail verification on their own.
+            // Shadowed definitions are not emitted, so neither are their lambdas.
             if (def.isShadowedByRuntime()) return@forEach
             when (val body = def.body) {
                 is Expression, is Lambda -> findLambdas(body, result)
@@ -430,10 +389,8 @@ class Generator(
 
     companion object {
         /**
-         * The set of symbol names carrying a `(: name …)` type declaration among [atoms] (a
-         * module's space facts). This is the D2.3 eval-time-type-check opt-in set passed as
-         * [declaredTypeNames]; computed by every caller that drives the Generator (the CLI
-         * `Compiler`, `GeneratorTestBase`) so only declared functions get the type-check prologue.
+         * The names carrying a `(: name …)` declaration among a module's space facts [atoms];
+         * passed as [declaredTypeNames].
          */
         fun declaredTypeNamesOf(atoms: List<Expression>): Set<String> =
             atoms.mapNotNull { fact ->
@@ -443,11 +400,9 @@ class Generator(
             }.toSet()
 
         /**
-         * The subset of [declaredTypeNamesOf] whose declared type is an ARROW — the names an
-         * INERT application can be checked against at eval time (`Cons`, `S`, `List`), as
-         * opposed to those merely given a type (`(: Green Color)`, nothing to apply). Passed as
-         * [declaredArrowNames]; keeping it separate from the prologue's opt-in set is what stops
-         * a program's plain data constructors from paying for a per-construction check.
+         * The subset of [declaredTypeNamesOf] whose declared type is an arrow: the names an inert
+         * application can be checked against (`Cons`, `S`), unlike `(: Green Color)`. Passed as
+         * [declaredArrowNames].
          */
         fun declaredArrowNamesOf(atoms: List<Expression>): Set<String> =
             atoms.mapNotNull { fact ->

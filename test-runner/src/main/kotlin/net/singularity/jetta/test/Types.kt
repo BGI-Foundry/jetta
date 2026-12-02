@@ -17,13 +17,8 @@ enum class TestStatus {
     ASSERT_FAIL,
 
     /**
-     * A top-level `!`-run answered an `(Error …)` term, which ENDS the program — the reference
-     * interpreter stops reading the script there too.
-     *
-     * A failure, and separate from [PASS] on purpose: without it, implementing termination would
-     * INFLATE the score, since a file that stops early without throwing looks like a file that ran
-     * to completion. It mirrors the rule the hyperon side of the parity crosstab already applies —
-     * any `(Error …)` printed at top level means that file failed on the reference.
+     * A top-level `!`-run answered an `(Error …)` term, which ends the program as in the
+     * reference. A failure: a file that stopped early must not score as [PASS].
      */
     ERROR_TERM,
 
@@ -99,8 +94,7 @@ data class ReportEntry(
 /**
  * Aggregated outcome of a complete runner invocation.
  *
- * Fields are computed lazily from [entries]; recomputing on each access keeps construction cheap
- * and ensures totals never disagree with the entry list.
+ * Totals are recomputed from [entries] on each access, so they never disagree with it.
  */
 data class RunSummary(
     val entries: List<ReportEntry>,
@@ -127,9 +121,6 @@ data class RunSummary(
  * [Classification.UNEXPECTED_PASS] (the entry is now stale and should be removed), and
  * a failing test is either [Classification.EXPECTED_FAIL] (status agrees) or
  * [Classification.REGRESSION] (status changed — the failure mode shifted).
- *
- * Keeping this as a free function (not a method on [TestStatus] or [XfailEntry]) makes the
- * full decision table easy to test in isolation, see `ClassificationTest`.
  */
 fun classify(actual: TestStatus, xfail: XfailEntry?): Classification {
     if (xfail == null) {

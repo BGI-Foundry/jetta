@@ -4,15 +4,11 @@ package net.singularity.jetta.compiler.frontend.resolve
  * Copy-on-write map view: reads fall through to a shared, read-only [parent];
  * writes are captured in a private local layer and never touch [parent].
  *
- * This is the substrate for forking a resolved [Context] for JIT-eval: a fork
- * shares the AOT compiler's (large) durable symbol tables by reference and layers
- * only its own synthetic additions (the `__evalN` function) on top — O(additions)
- * per fork instead of O(whole table). The COW discipline is the correctness point:
- * concurrent / repeated evals each get an independent local layer, so none can
- * stomp the shared AOT tables or each other.
+ * Used to fork a resolved [Context] for JIT-eval: a fork shares the AOT symbol tables and adds
+ * its own entries (the `__evalN` function) locally, so evals cannot affect the shared tables or
+ * each other.
  *
- * Not thread-safe for concurrent writes to the SAME instance; distinct forks hold
- * distinct instances and only read the shared [parent], which must be effectively
+ * Not thread-safe for concurrent writes to the same instance; [parent] must be effectively
  * immutable after AOT.
  */
 class OverlayMap<K, V>(private val parent: Map<K, V>) : AbstractMutableMap<K, V>() {

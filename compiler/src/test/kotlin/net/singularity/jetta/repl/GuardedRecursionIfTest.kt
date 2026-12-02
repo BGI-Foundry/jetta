@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
  * coerces each arm to the `Int` return — the destructured `$v` (an Atom/Grounded) is
  * unwrapped to the raw primitive, the recursive `(lookup …)` already is one. No List, no
  * join. A deterministic reduction yields a single value, so the result is `1`, not `[1]`
- * (matching hyperon/PeTTa). See FunctionGenerator.generateScalarMatch / coerceForReturn.
+ * (matching hyperon/PeTTa). See FunctionEmitter.emitScalarMatch / coerceForReturn.
  */
 class GuardedRecursionIfTest {
     private fun repl() = ReplImpl()

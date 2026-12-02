@@ -9,17 +9,11 @@ import net.singularity.jetta.compiler.frontend.ir.SeqType
  * One entry of a module's INTERFACE: everything a call site in a different compilation unit needs
  * in order to link against a compiled function without seeing its source.
  *
- * The first four fields are the original P1 linker table (`<program>.jctx`), which the RUNTIME
- * reads to bind `($f x)` to an already-loaded method. The rest is what the COMPILER additionally
- * needs, and the reason the artifact grew: resolving a call means answering questions the JVM
- * descriptor cannot: what MeTTa type the function declares (arity, boxing, and the type stamped
- * on the call expression), and which of its `Atom` parameters take their argument as a TERM rather
- * than as a value. Without them an imported module has to be re-parsed and re-resolved from source
- * just to be called — see [net.singularity.jetta.compiler.frontend.resolve.JvmMethod].
- *
- * The two parameter sets cannot be recomputed from anything in the artifact: they come out of an
- * analysis of the function's BODY (which declared-`Atom` parameter escapes into a result, which one
- * a clause takes apart), so they have to travel with the interface.
+ * The first four fields are what the runtime reads (`<program>.jctx`) to bind `($f x)` to a
+ * loaded method. The rest is what the compiler needs beyond the JVM descriptor: the declared MeTTa
+ * type, and which `Atom` parameters take their argument as a term (see [JvmMethod]). The two
+ * parameter sets come from an analysis of the function's body, so they must travel with the
+ * interface.
  */
 data class ModuleInterfaceEntry(
     val name: String,
@@ -98,11 +92,9 @@ object ModuleInterface {
 }
 
 /**
- * Text form of a resolved type. The grammar is tiny because `FunctionRewriter.asType()` has already
- * ERASED everything a MeTTa program can write down to a closed set: a [GroundedType], a nested
- * [ArrowType], or a [SeqType] (the bag a multivalued function returns). A user type, a type
- * variable and a type application all arrive here as `Atom`, so there is nothing else to encode —
- * which is why this needs neither the parser nor a general IR serializer.
+ * Text form of a resolved type. `FunctionRewriter.asType()` has already erased every type to a
+ * [GroundedType], an [ArrowType] or a [SeqType] (a multivalued result); user types, type variables
+ * and type applications arrive as `Atom`.
  *
  *   `(-> Int Int)` · `(-> (-> Int Int) [Int])` · `Atom`
  */
@@ -112,8 +104,7 @@ object TypeCodec {
         is ArrowType -> "(-> " + type.types.joinToString(" ") { render(it) } + ")"
         is SeqType -> "[" + render(type.elementType) + "]"
         is GroundedType -> type.toString()
-        // Unreachable for a resolved arrow type, and erasing rather than failing is the
-        // conservative answer: `Atom` is what asType() would have produced anyway.
+        // Unreachable for a resolved type; `Atom` is what asType() would have produced.
         else -> GroundedType.ATOM.toString()
     }
 

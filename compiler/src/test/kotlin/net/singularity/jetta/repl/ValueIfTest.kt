@@ -6,7 +6,7 @@ import kotlin.test.assertTrue
 
 /**
  * A value-producing `if` in argument position (not a return / not a statement). Before
- * the generateIf join-label fix this emitted fall-through bytecode — the then-branch fell
+ * the emitIf join-label fix this emitted fall-through bytecode — the then-branch fell
  * into the else, piling both values on the stack (ASM frame computation failed). Both
  * branches are homogeneous Ints here, isolating the control-flow fix.
  */

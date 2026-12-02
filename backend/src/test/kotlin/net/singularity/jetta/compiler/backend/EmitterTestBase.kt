@@ -10,7 +10,7 @@ import net.singularity.jetta.compiler.frontend.resolve.JvmMethod
 import net.singularity.jetta.compiler.frontend.rewrite.CompositeRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.LambdaRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LetRewriter
+import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
 import net.singularity.jetta.compiler.logger.LogConfig
 import net.singularity.jetta.compiler.logger.LogLevel
 import net.singularity.jetta.compiler.logger.Logger
@@ -21,14 +21,14 @@ import net.singularity.jetta.runtime.space.SpaceImpl
 import java.io.File
 import kotlin.io.path.Path
 
-abstract class GeneratorTestBase {
+abstract class EmitterTestBase {
     private fun createParserFacade(): ParserFacade = AntlrParserFacadeImpl()
 
     init {
         LogConfig.level = LogLevel.TRACE
     }
 
-    val log = Logger.getLogger(GeneratorTestBase::class.java)
+    val log = Logger.getLogger(EmitterTestBase::class.java)
 
     protected fun compile(
         filename: String,
@@ -42,16 +42,7 @@ abstract class GeneratorTestBase {
         val context = Context(messageCollector, mapImpl, flatMapImpl, SpaceImpl())
         init(context)
         val parser = createParserFacade()
-        val rewriter = CompositeRewriter()
-        rewriter.add {
-            FunctionRewriter(
-                messageCollector, context.getSpace(),
-                isReducibleName = { context.resolve(it) != null },
-                inertParamsOf = { context.resolve(it)?.jvmMethod?.inertAtomParams.orEmpty() },
-            )
-        }
-        rewriter.add { LetRewriter() }
-        rewriter.add { LambdaRewriter(messageCollector) }
+        val rewriter = preResolutionRewriter(context, messageCollector)
         val parsed = parser.parse(Source(filename, code), messageCollector)
         val result = rewriter.rewrite(parsed).let { context.resolveRecursively(it) }
         log.trace {
@@ -66,12 +57,12 @@ abstract class GeneratorTestBase {
         JettaProgram.setDataDir(outputDir)
 
         val spaceAtoms = (context.getSpace() as SpaceImpl).getAtoms()
-        val generator = Generator(
+        val emitter = Emitter(
             autoTable = autoTable,
-            declaredTypeNames = Generator.declaredTypeNamesOf(spaceAtoms),
-            declaredArrowNames = Generator.declaredArrowNamesOf(spaceAtoms),
+            declaredTypeNames = Emitter.declaredTypeNamesOf(spaceAtoms),
+            declaredArrowNames = Emitter.declaredArrowNamesOf(spaceAtoms),
         )
-        val compiled = generator.generate(result)
+        val compiled = emitter.emit(result)
         compiled.forEach {
             log.debug { "Writing " + it.className }
             writeResult(it)
@@ -99,8 +90,8 @@ abstract class GeneratorTestBase {
         }
 
         val compiled = parsed.map { context.resolve(it) }.flatMap {
-            val generator = Generator()
-            generator.generate(it)
+            val emitter = Emitter()
+            emitter.emit(it)
         }
 
         compiled.forEach {

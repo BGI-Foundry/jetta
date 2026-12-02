@@ -21,6 +21,7 @@ object AnySerializer : KSerializer<Any> {
         when (value) {
             is String -> jsonEncoder.encodeString(value)
             is Int -> jsonEncoder.encodeInt(value)
+            is Long -> jsonEncoder.encodeLong(value)
             is Boolean -> jsonEncoder.encodeBoolean(value)
             is Number -> jsonEncoder.encodeDouble(value.toDouble())
             is Map<*, *> -> {

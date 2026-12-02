@@ -12,14 +12,11 @@ import net.singularity.jetta.compiler.frontend.ir.Symbol
  * value is stored as written, and the call answers the unit atom. The three documented keys are
  * `type-check auto`, `interpreter bare-minimal` and `max-stack-depth <number>`.
  *
- * Only `max-stack-depth` is ACTED ON here. The other two are recorded and nothing reads them:
- * measured on `metta-repl` (2026-09-16), `type-check auto` gates only a top-level PRE-check —
- * the per-evaluation type check is unconditional there exactly as it is here — so honouring it
- * would change no answer of ours. Recording them keeps `!(pragma! …)` from being the silent
- * no-op it was before this existed, and gives the next key a place to land.
+ * Only `max-stack-depth` is acted on; the other keys are recorded and unread. In the reference,
+ * `type-check auto` gates only a top-level pre-check, while the per-evaluation type check is
+ * unconditional there as here, so honouring it would change no answer.
  *
- * Settings are per program: [reset] is called from `JettaProgram.init`. `@Volatile` is
- * visibility only — one running program per JVM in this slice, as elsewhere in the runtime.
+ * Settings are per program ([reset] from `JettaProgram.init`); one running program per JVM.
  */
 object Pragmas {
 
@@ -41,23 +38,20 @@ object Pragmas {
     @JvmStatic
     fun maxStackDepth(): Int = maxStackDepth
 
-    /** The value a key holds, or `null` — for a future key that wants to read its own setting. */
+    /** The value a key holds, or `null`. */
     @JvmStatic
     fun setting(key: String): Atom? = settings[key]
 
     /**
-     * `(pragma! <key> <value>)`. Both arguments are INERT — `auto` and `bare-minimal` are bare
-     * symbols that mean nothing as applications, and a numeric value must arrive as the literal.
+     * `(pragma! <key> <value>)`. Both arguments are inert.
      *
-     * Answers the unit atom `()`, as the reference does, or an error term when the value does not
-     * fit the key: `(pragma! max-stack-depth -12)` answers
-     * `(Error (pragma! max-stack-depth -12) UnsignedIntegerIsExpected)`, the reference's own
-     * message and shape (`test_pragma_max_stack_depth`). Note that such an error is now a
-     * TERMINATING result at top level — see [Errors].
+     * Answers the unit atom `()`, or, as the reference does, an error term when the value does
+     * not fit the key: `(Error (pragma! max-stack-depth -12) UnsignedIntegerIsExpected)`. At top
+     * level such an error ends the program (see [Errors]).
      */
     @JvmStatic
     fun `pragma!`(key: Atom, value: Atom): Atom {
-        val name = (JettaProgram.deref(key) as? Symbol)?.name
+        val name = (States.deref(key) as? Symbol)?.name
             ?: return error(key, value, "pragma! expects symbol atom as a key")
         if (name == MAX_STACK_DEPTH) {
             val depth = unsignedIntOrNull(value)
@@ -69,10 +63,8 @@ object Pragmas {
     }
 
     /**
-     * The value as a non-negative Int, or `null`. Read through the value's rendering rather than
-     * its Kotlin type because a literal reaches here as `Grounded<Int>` while a symbol from a
-     * quoted position reaches it as a `Symbol` whose name is the digits — the reference likewise
-     * parses `value.to_string()`.
+     * The value as a non-negative Int, or `null`. Parsed from its text (as the reference parses
+     * `value.to_string()`), since it may arrive as `Grounded<Int>` or as a digits `Symbol`.
      */
     private fun unsignedIntOrNull(value: Atom): Int? {
         val text = when (val v: Any = value) {

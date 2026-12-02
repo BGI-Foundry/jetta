@@ -14,10 +14,8 @@ import java.nio.file.Path
  * on the stack is a cycle.
  *
  * [imports] records the import-graph edges: for each importer's canonical path, the set
- * of canonical paths it directly `&self`-imports. Populated by [ImportResolutionPass]
- * each time a `(import! &self <name>)` resolves successfully (including diamond cache
- * hits — the edge is recorded regardless of whether it's a fresh load or a re-entry).
- * Track 2E uses this graph to compute each module's effective space.
+ * of canonical paths it directly imports (into any space). Populated by [ImportResolutionPass]
+ * each time an `import!` resolves to source, diamond cache hits included.
  */
 class ModuleCompilationCache {
     val resolved: MutableMap<Path, ParsedSource> = mutableMapOf()

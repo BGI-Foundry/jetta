@@ -13,7 +13,7 @@ import kotlin.test.assertTrue
  * A held term that calls a USER function is forced through the program's linker table, which this
  * harness does not write — that case is `HeldMetaParamLinkTest` in the compiler module.
  */
-class HeldMetaParamTest : GeneratorTestBase() {
+class HeldMetaParamTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

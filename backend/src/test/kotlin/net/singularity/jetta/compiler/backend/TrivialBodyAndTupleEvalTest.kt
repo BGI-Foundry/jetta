@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
  *    such a function to an Atom signature and registers it before the final call-site pass.
  *
  *  - Gap #2: a tuple argument headed by a call, `((add-atom …) (add-atom …))`, did not
- *    reduce its elements in a value position. Two fixes cooperate: `FunctionGenerator`
+ *    reduce its elements in a value position. Two fixes cooperate: `FunctionEmitter`
  *    quotes such an argument with `evalCalls = true` (reducible scalar elements evaluate,
  *    genuine data stays inert), and `Context.resolveAtom`'s data-constructor descent now
  *    scans ALL elements including the head (element 0 was previously dropped, so only the
@@ -25,7 +25,7 @@ import kotlin.test.assertTrue
  * Each test compiles a whole program and invokes `__main`; a failed `!(assertEqual …)`
  * throws `AssertionError`, so a clean run is the assertion.
  */
-class TrivialBodyAndTupleEvalTest : GeneratorTestBase() {
+class TrivialBodyAndTupleEvalTest : EmitterTestBase() {
 
     @Test
     fun `identity-body function call reduces to an INVOKESTATIC`() {

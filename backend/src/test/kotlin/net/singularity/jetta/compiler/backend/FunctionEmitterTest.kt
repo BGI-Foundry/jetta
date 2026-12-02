@@ -20,9 +20,9 @@ import org.objectweb.asm.Type
 import kotlin.test.assertEquals
 import kotlin.test.fail
 
-class FunctionGeneratorTest : GeneratorTestBase() {
+class FunctionEmitterTest : EmitterTestBase() {
     @Test
-    fun generateFactorial() {
+    fun emitFactorial() {
         // (: factorial (-> Int Int))
         // (= (factorial $n)
         //   (if (== $n 0) 1
@@ -50,9 +50,9 @@ class FunctionGeneratorTest : GeneratorTestBase() {
                 type = GroundedType.INT
             )
         )
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("Factorial.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val r = clazz.getMethod(function.name, Int::class.java).invoke(null, 3)
@@ -78,9 +78,9 @@ class FunctionGeneratorTest : GeneratorTestBase() {
                 Symbol("ten"), type = GroundedType.INT, resolved = resolved
             )
         )
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("ExternalStaticCall.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val r = clazz.getMethod(function.name).invoke(null)
@@ -129,9 +129,9 @@ class FunctionGeneratorTest : GeneratorTestBase() {
                 type = GroundedType.INT
             )
         )
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("ShortCircuitAnd.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val method = clazz.getMethod(function.name, Int::class.java)
@@ -187,9 +187,9 @@ class FunctionGeneratorTest : GeneratorTestBase() {
                 type = GroundedType.INT
             )
         )
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("ShortCircuitAnd.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val method = clazz.getMethod(function.name, Int::class.java)
@@ -400,9 +400,9 @@ class FunctionGeneratorTest : GeneratorTestBase() {
                 type = GroundedType.INT
             )
         )
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("NestedIf.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val method = clazz.getMethod(function.name, Int::class.java, Int::class.java)
@@ -435,9 +435,9 @@ class FunctionGeneratorTest : GeneratorTestBase() {
             type = GroundedType.BOOLEAN
         )
         val function = createBooleanFunc(expr, GroundedType.BOOLEAN)
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("BooleanParams.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val method = clazz.getMethod(function.name, Boolean::class.java, Boolean::class.java)
@@ -449,9 +449,9 @@ class FunctionGeneratorTest : GeneratorTestBase() {
 
     private fun testBooleanFunc(expr: Expression, test: (Int, Int) -> Boolean) {
         val function = createBooleanFunc(expr, GroundedType.INT)
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("BooleanExample.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         (1..10).flatMap { x ->

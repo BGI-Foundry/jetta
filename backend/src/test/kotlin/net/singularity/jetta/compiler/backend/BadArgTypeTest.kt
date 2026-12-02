@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * Each `!(assertEqualToResult …)` throws AssertionError from `__main` on a wrong answer, so a green
  * `invoke` IS the assertion.
  */
-class BadArgTypeTest : GeneratorTestBase() {
+class BadArgTypeTest : EmitterTestBase() {
 
     private fun run(name: String, code: String, allowWarnings: Boolean = false) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }
@@ -112,7 +112,7 @@ class BadArgTypeTest : GeneratorTestBase() {
     /**
      * D2.4 (increment 2): a structural `==` of two custom-typed operands whose declared `:` types
      * do not unify is an eval-time BadArgType. Since the types are `:` facts, this is a RUNTIME
-     * check (`JettaProgram.typeCheckError`): `SocratesIsHuman : (Human Socrates)` and
+     * check (`TypeChecks.typeCheckError`): `SocratesIsHuman : (Human Socrates)` and
      * `SamIsMortal : (Mortal Sam)` don't unify, so `$t` (bound to arg1's type) rejects arg2 →
      * `(BadArgType 2 (Human Socrates) (Mortal Sam))`.
      */
@@ -221,7 +221,7 @@ class BadArgTypeTest : GeneratorTestBase() {
     /**
      * b5's `of-same-type`. Its rule `(= (of-same-type $x $y) T)` binds its parameters and
      * destructures nothing, so the body carries no `Match` — and the type-check prologue used to
-     * be emitted from `generateMatch` alone, which meant a linear-rule function was never checked
+     * be emitted from `emitMatch` alone, which meant a linear-rule function was never checked
      * at all and answered `T` for every pair. Both operands share one tvar, so the second one is
      * the error position once the first has bound it.
      */
@@ -248,7 +248,7 @@ class BadArgTypeTest : GeneratorTestBase() {
     )
 
     /**
-     * The destructuring flavour keeps working — the prologue moved from the top of `generateMatch`
+     * The destructuring flavour keeps working — the prologue moved from the top of `emitMatch`
      * to the top of the function body, which for a Match-bodied function is the same place.
      */
     // --- an INERT application is checked too (b5 Cons) -------------------------------------

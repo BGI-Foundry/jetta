@@ -5,7 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class LambdaTest : GeneratorTestBase() {
+class LambdaTest : EmitterTestBase() {
     @Test
     fun simple() =
         compile(
@@ -226,6 +226,6 @@ class LambdaTest : GeneratorTestBase() {
             assertTrue(messageCollector.list().isEmpty())
             val classes = result.toMap().toClasses()
             val value = classes["InlineLambdaApp"]!!.getMethod("__main").invoke(null)
-            assertEquals(31, value)
+            assertEquals(31L, value)
         }
 }

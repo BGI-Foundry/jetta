@@ -47,7 +47,7 @@ class ReplTest {
             !(+ 1 2)
         """.trimIndent().replace('_', '$')).let {
             assertTrue(it.isSuccess)
-            assertEquals(3, it.result)
+            assertEquals(3L, it.result)
         }
     }
 
@@ -312,7 +312,7 @@ class ReplTest {
         repl.eval("""
             (= (foo) 0)
         """.trimIndent()).let { assertTrue(it.isSuccess) }
-        // The eval'd `match &self` bakes the CALLER's space name (via the Generator
+        // The eval'd `match &self` bakes the CALLER's space name (via the Emitter
         // override), so it routes to the running program's live space — not an empty
         // space named after the throwaway synthetic eval class.
         repl.eval("""!(eval '(match &self (= (foo) _x) _x))""".replace('_', '$')).let {

@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * expectation — `letMatch` contributes nothing for a result that does not unify, and an empty bag
  * silently satisfies nothing.
  */
-class PatternLetTest : GeneratorTestBase() {
+class PatternLetTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

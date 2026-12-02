@@ -161,7 +161,7 @@ Eight Gradle modules; the compilation pipeline flows one direction
 | --- | --- |
 | **frontend-api** | Shared IR types (`Atom`, `Expression`, `Symbol`, `Grounded`, arrow types) — no logic |
 | **frontend** | ANTLR parser, the rewriter chain, resolver and type inference |
-| **backend** | ASM bytecode emission (`Generator`, `FunctionGenerator`, …) |
+| **backend** | ASM bytecode emission (`Emitter`, `FunctionEmitter`, …) |
 | **runtime** | Execution support: `JettaProgram`, `Matcher`, and the `space/` store + serialization |
 | **compiler** | Orchestrator + CLI (`Main.kt`); produces the shadow jar |
 | **server** | Ktor-based REPL/HTTP service |

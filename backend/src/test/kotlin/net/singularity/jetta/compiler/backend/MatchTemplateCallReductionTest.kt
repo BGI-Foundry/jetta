@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
  *
  * Each test invokes `__main`; a failed `!(assertEqual …)` throws.
  */
-class MatchTemplateCallReductionTest : GeneratorTestBase() {
+class MatchTemplateCallReductionTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

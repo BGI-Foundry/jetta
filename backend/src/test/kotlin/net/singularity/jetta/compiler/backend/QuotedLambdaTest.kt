@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
  * answers. And a lambda that genuinely stays data is wrapped in `Grounded`, the wrapper for a value
  * of any type, so it can be stored at all.
  */
-class QuotedLambdaTest : GeneratorTestBase() {
+class QuotedLambdaTest : EmitterTestBase() {
     private fun String.d() = replace('_', '$')
 
     /** The `let` under an unresolved head: evaluated, not left as a function object. */

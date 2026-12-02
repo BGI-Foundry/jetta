@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * `_`-for-`$` convention used elsewhere — the primitive under test is *named* `_minimal-foldl-atom`,
  * and a blanket `_` → `$` would rewrite its name.
  */
-class MinimalFoldTest : GeneratorTestBase() {
+class MinimalFoldTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

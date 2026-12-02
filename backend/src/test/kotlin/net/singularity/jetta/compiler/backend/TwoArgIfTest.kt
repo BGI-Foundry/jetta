@@ -8,12 +8,12 @@ import kotlin.test.assertTrue
 /**
  * The 2-argument `(if cond then)` sugar (hyperon: "then when cond, else Empty") and a bare
  * boolean literal used directly as a condition. `FunctionRewriter` pads the missing else
- * with `()`; `generateIf` homogenizes the arms to Atom (the primitive `then` wrapped in
+ * with `()`; `emitIf` homogenizes the arms to Atom (the primitive `then` wrapped in
  * Grounded so it merges with the object `()` else without a JVM VerifyError); and
- * `generateBooleanExpr` emits `True`/`False` as the int the branch test expects rather than
+ * `emitBooleanExpr` emits `True`/`False` as the int the branch test expects rather than
  * a Symbol object. Each test invokes `__main`; a failed `!(assertEqual …)` throws.
  */
-class TwoArgIfTest : GeneratorTestBase() {
+class TwoArgIfTest : EmitterTestBase() {
 
     @Test
     fun `two-arg if returns the then-branch when the condition holds`() {

@@ -2,7 +2,7 @@ package net.singularity.jetta.compiler
 
 import net.singularity.jetta.compiler.backend.CompilationResult
 import net.singularity.jetta.compiler.backend.DefaultRuntime
-import net.singularity.jetta.compiler.backend.Generator
+import net.singularity.jetta.compiler.backend.Emitter
 import net.singularity.jetta.compiler.backend.JettaRuntime
 import net.singularity.jetta.compiler.frontend.DefaultMessageRenderer
 import net.singularity.jetta.compiler.frontend.Message
@@ -19,19 +19,15 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.resolve.Context
 import net.singularity.jetta.compiler.frontend.resolve.getJvmClassName
 import net.singularity.jetta.compiler.frontend.resolve.ModuleInterface
-import net.singularity.jetta.compiler.frontend.rewrite.CompositeRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.ImportResolutionPass
-import net.singularity.jetta.compiler.frontend.rewrite.LambdaRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LetRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.ModuleCompilationCache
 import net.singularity.jetta.compiler.frontend.rewrite.PrecompiledModuleResolver
+import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
 import net.singularity.jetta.compiler.logger.LogLevel
 import net.singularity.jetta.compiler.parser.antlr.AntlrParserFacadeImpl
 import net.singularity.jetta.compiler.backend.registerExternals
 import net.singularity.jetta.compiler.frontend.ParsedSource
 import net.singularity.jetta.compiler.frontend.ir.formatter.TextIrFormatter
-import net.singularity.jetta.compiler.frontend.resolve.getJvmClassName
 import net.singularity.jetta.compiler.logger.LogConfig
 import net.singularity.jetta.compiler.storage.DeepCopyStrategy
 import net.singularity.jetta.compiler.storage.SpaceDigest
@@ -56,29 +52,14 @@ class Compiler(
     val precompiledModules: PrecompiledModuleResolver = PrecompiledModuleResolver.NONE,
     /**
      * Whether every program gets `(import! &self stdlib)` prepended, as the reference interpreter
-     * loads its standard library for every program it runs.
-     *
-     * ON by default, which is what makes a program that calls `if-error` or `match-types` without
-     * saying where they come from behave as it does at the reference. `--no-stdlib` opts out; a
-     * caller passing its own module resolver is narrowing where ITS modules come from, not asking
-     * for a compiler without a standard library.
-     *
-     * Turning it on used to cost three of the 22 reference topic tests — `d1_gadt`,
-     * `d5_auto_types` (a StackOverflowError) and `f1_imports` — because a program's reflective
-     * queries start seeing the library's own declarations. The reference was measured to pass all
-     * three WITH its library loaded, so those were three gaps of ours that the import exposed:
-     * the missing `_assert-results-are-*` primitives, an inert argument slot handing its callee a
-     * BadArgType rewrite, and `get-atoms` answering what an `import!` copied in. All three are
-     * fixed, and the topic suite now passes with the library as well as without it.
+     * loads its standard library for every program it runs. `--no-stdlib` opts out.
      */
     val autoImportStdlib: Boolean = true,
 ) {
     /**
-     * The resolver an import actually consults: what the caller configured, with the modules
-     * SHIPPED in the compiler's jar always behind it. Appended rather than left to the caller
-     * because the automatic stdlib import has to find the library whatever else is configured —
-     * a caller passing its own resolver is narrowing where ITS modules come from, not asking for
-     * a compiler without a standard library.
+     * The resolver an import actually consults: the caller's, with the modules shipped in the
+     * compiler's jar always behind it, so the automatic stdlib import finds the library whatever
+     * resolver is configured.
      */
     private val moduleResolver: PrecompiledModuleResolver =
         CompositeModuleResolver(listOf(precompiledModules, ShippedModuleResolver()))
@@ -114,58 +95,34 @@ class Compiler(
         val cache = ModuleCompilationCache()
         val importPass = ImportResolutionPass(parser, cache, messageCollector, moduleResolver)
 
-        // Phase 1: parse user-supplied sources and resolve their imports. The pass leaves
-        // each user source with the import! Runs removed and fills the cache with every
-        // transitively-imported module ready for the same downstream pipeline.
+        // Phase 1: parse user sources and resolve their imports, filling the cache with every
+        // transitively-imported module.
         val userParsed = sources.map { source ->
             println("Compiling ${source.filename}")
             val raw = parser.parse(source, messageCollector)
             importPass.resolve(withAutomaticStdlibImport(raw), Paths.get(source.filename))
         }
 
-        // Linked modules first: a module imported as ARTIFACTS contributes its interface to the
-        // resolver and its atoms to the shared space, and nothing else — no rewriting, no
-        // resolution, no codegen. Both halves have to be in place before the rewriter chain runs
-        // below, because `FunctionRewriter`'s `isReducibleName` already asks the context whether a
-        // head resolves, and the space is what the pattern indexer and a reflective `match &self`
-        // read.
+        // A module imported as artifacts contributes only its interface and its atoms — no
+        // rewriting or codegen. Both must be in place before the rewriter chain, which already
+        // asks the context whether a head resolves.
         cache.precompiled.values.forEach { module ->
             context.addLinkedModule(module.entries)
             module.atoms.forEach(context.getSpace()::add)
         }
 
-        // Phase 2: build a deterministic compilation queue. Imported modules are placed
-        // BEFORE user sources so their function definitions are registered with the shared
-        // Context (via addExternalFunctions) before any user source's resolver runs and
-        // tries to look those symbols up.
-        //
-        // That argument applies BETWEEN imported modules just as much: a module whose body calls
-        // an imported function must be resolved after the module that defines it, or the call
-        // resolves to nothing and is emitted as inert data. Sorting the queue by path alone got
-        // that right only by luck of the filename — f1_moduleA came before f1_moduleC, so
-        // moduleA's `(g (+ 1 $x))` was left unresolved and `(f 2)` answered `(g 3)` instead of
-        // 103 (f1_imports :65). Order by the import graph, tie-breaking on canonical path so
-        // build outputs stay reproducible across machines.
+        // Phase 2: a deterministic compilation queue. Every module comes after the modules it
+        // imports, and user sources come last, so a function is registered with the Context
+        // before any caller is resolved (an unresolved call is emitted as inert data).
         val allSources: List<ParsedSource> = dependencyOrder(cache) + userParsed
 
-        // Run the rewriter chain per-source, wiring a fresh ownAtomsCollector for each so
-        // we can serialize per-module spaces below. The shared `context.getSpace()` still
-        // receives every atom — the resolver and pattern indexer rely on the merged view.
+        // Rewrite per source, collecting each module's own atoms for its `.jtsf`. The shared
+        // `context.getSpace()` still receives every atom: the resolver and indexer need the merged view.
         val atomsBySource = mutableMapOf<ParsedSource, MutableList<Expression>>()
         val parsed = allSources.map { source ->
             val collector = mutableListOf<Expression>()
             atomsBySource[source] = collector
-            val rewriter = CompositeRewriter()
-            rewriter.add {
-                FunctionRewriter(
-                    messageCollector, context.getSpace(), collector,
-                    isReducibleName = { context.resolve(it) != null },
-                    inertParamsOf = { context.resolve(it)?.jvmMethod?.inertAtomParams.orEmpty() },
-                )
-            }
-            rewriter.add { LetRewriter() }
-            rewriter.add { LambdaRewriter(messageCollector) }
-            val result = rewriter.rewrite(source)
+            val result = preResolutionRewriter(context, messageCollector, collector).rewrite(source)
             context.addExternalFunctions(result)
             result
         }
@@ -179,14 +136,9 @@ class Compiler(
             dumpIrFiles(resolved)
         }
 
-        // Phase 3: per-module storage via the strategy. Each compiled source — both
-        // user entries and imported modules — gets its own `.jtsf` whose effective space
-        // is computed by the strategy (DeepCopy: own atoms ∪ transitive &self-imports).
-        //
-        // Keying convention for the strategy: pre-rewrite ParsedSource instances. That's
-        // what `cache.resolved` and `userParsed` already use, and what `atomsBySource`
-        // was populated with. Lookup by resolved-source happens via the allSources↔resolved
-        // index pairing established below.
+        // Phase 3: per-module storage. Every compiled source, user entry or imported module,
+        // gets its own `.jtsf` holding the space the strategy computes for it (DeepCopy: its own
+        // atoms; `import!` copies at run time). The strategy is keyed by pre-rewrite ParsedSource.
         val importsBySource: Map<ParsedSource, Set<Path>> = run {
             val byCanonical: Map<Path, ParsedSource> = buildMap {
                 putAll(cache.resolved)
@@ -204,16 +156,12 @@ class Compiler(
             importsBySource = importsBySource,
         )
 
-        // resolved[i] corresponds to allSources[i]. The strategy keys spaces by the
-        // pre-rewrite ParsedSource (allSources[i]); save under the post-resolver
-        // source's class name to match the bytecode that will look it up at runtime.
-        // The space fingerprint is computed once per module here and written to BOTH the
-        // manifest and (below) the compiled class, so JettaProgram.init can verify the
-        // artifacts loaded at runtime are the ones this program was compiled against.
+        // resolved[i] corresponds to allSources[i]; spaces are saved under the resolved source's
+        // class name, which the bytecode looks up at runtime. The fingerprint goes into both the
+        // manifest and the class, so JettaProgram.init can verify the artifacts match.
         val fingerprints = mutableMapOf<String, SpaceDigest.Fingerprint>()
-        // D2.3: per-program set of `(: f …)`-declared symbol names, read from the module's space
-        // facts. Threaded to Generator so only declared functions get the eval-time type-check
-        // prologue (untyped hot code stays uninstrumented). A `:` fact head is `Special`/`Symbol` ":".
+        // Per program, the names with a `(: f …)` declaration: only those get the eval-time
+        // type-check prologue, so untyped code stays uninstrumented.
         val declaredTypeNamesByProgram = mutableMapOf<String, Set<String>>()
         val declaredArrowNamesByProgram = mutableMapOf<String, Set<String>>()
         allSources.forEachIndexed { i, preRewriteSource ->
@@ -222,8 +170,8 @@ class Compiler(
             val space = (spaces[preRewriteSource] as? SpaceImpl) ?: SpaceImpl()
             val fingerprint = SpaceDigest.of(space.getAtoms())
             fingerprints[programName] = fingerprint
-            declaredTypeNamesByProgram[programName] = Generator.declaredTypeNamesOf(space.getAtoms())
-            declaredArrowNamesByProgram[programName] = Generator.declaredArrowNamesOf(space.getAtoms())
+            declaredTypeNamesByProgram[programName] = Emitter.declaredTypeNamesOf(space.getAtoms())
+            declaredArrowNamesByProgram[programName] = Emitter.declaredArrowNamesOf(space.getAtoms())
             val ext = withPrecompiledModules(
                 storageStrategy.manifestExtensionFor(preRewriteSource, cache, importsBySource),
                 preRewriteSource,
@@ -240,13 +188,10 @@ class Compiler(
             )
         }
 
-        // The module interface, written once per program as `<program>.jctx` beside its
-        // `.class`. Two readers: JettaProgram.init loads it so JettaCallSite can link `($f x)`
-        // (with `$f` naming a user fn) against the compiled method instead of leaving the
-        // application inert (P1), and the compiler reads it to call INTO an already-compiled
-        // module without re-resolving its source. Context-global (owner disambiguates), so every
-        // program's `.jctx` carries the full set — cheap and lets a program dispatch to any
-        // resolved function. See Context.linkerTable / ModuleInterface.
+        // The module interface, written as `<program>.jctx` beside each `.class`. JettaProgram.init
+        // loads it so JettaCallSite can link `($f x)` to a compiled method, and the compiler reads
+        // it to call into an already-compiled module. Context-global, so every `.jctx` carries
+        // every resolved function.
         val linkerTableText = ModuleInterface.renderAll(context.linkerTable())
 
         resolved.forEach {
@@ -254,15 +199,15 @@ class Compiler(
             // pure/deterministic recursive functions is sound without cache invalidation.
             val programName = it.getJvmClassName().substringAfterLast('/')
             val fingerprint = fingerprints[programName]
-            val generator = Generator(
-                generateMain = true,
+            val emitter = Emitter(
+                emitMain = true,
                 autoTable = true,
                 spaceAtomCount = fingerprint?.atomCount,
                 spaceContentHash = fingerprint?.contentHash,
                 declaredTypeNames = declaredTypeNamesByProgram[programName] ?: emptySet(),
                 declaredArrowNames = declaredArrowNamesByProgram[programName] ?: emptySet(),
             )
-            val compiled = generator.generate(it)
+            val compiled = emitter.emit(it)
             compiled.forEach(::writeResult)
             writeLinkerTable(programName, linkerTableText)
         }
@@ -272,10 +217,8 @@ class Compiler(
     /**
      * Append the linked modules [source] imports to its manifest extension.
      *
-     * The strategy computes `loadModules` by walking the import graph of PARSED sources, and a
-     * precompiled module has none — it was never parsed here. But the runtime needs it listed for
-     * the same reason a source-imported module is: `init` registers each listed module's space so
-     * the `(import! …)` still in the program's body has something to copy from.
+     * The strategy walks only parsed sources, so it misses precompiled modules; `init` still
+     * needs them listed to register their spaces for the runtime `(import! …)` to copy from.
      */
     private fun withPrecompiledModules(
         extension: ManifestExtension,
@@ -297,23 +240,14 @@ class Compiler(
     }
 
     /**
-     * Prepend `(import! &self stdlib)` to a program the user asked to compile, which is how the
-     * reference interpreter runs every program — its standard library is always loaded, and a
-     * corpus file calling `if-error` or `match-types` expects it there without saying so.
+     * Prepend `(import! &self stdlib)` to an entry program, as the reference interpreter always
+     * loads its standard library. It behaves exactly like an import the program wrote itself,
+     * executing before anything else the program does.
      *
-     * Prepended rather than merged in some other way because it must behave exactly like an
-     * import the program wrote itself: the module is linked at compile time, and the surviving
-     * Run copies the library's atoms into `&self` at the point it executes — before anything else
-     * the program does, which is what makes a `match &self` over a library declaration work.
-     *
-     * Only ENTRY programs get it. A module reached through an `import!` does not, so a library's
-     * atoms are not copied once per module space in a program that imports three of them.
-     * A program that already imports the library keeps its own import, at its own position.
-     *
-     * The library itself never gets it. The build compiles `stdlib.metta` as an entry program,
-     * and importing its own previous build put a Run above every rule — so each rule declared
-     * after it carried an ordered-visibility guard, and a program's watermark, which is below
-     * the library's atoms, hid `unquote`/`nop`/`switch-internal`/`help!` from it.
+     * Modules reached through `import!` do not get it (the library would be copied once per
+     * module space), nor does a program that already imports the library. The library itself
+     * never gets it: a Run above its rules would put each of them behind an ordered-visibility
+     * guard that hides them from importing programs.
      */
     private fun withAutomaticStdlibImport(source: ParsedSource): ParsedSource {
         if (!autoImportStdlib) return source
@@ -338,12 +272,9 @@ class Compiler(
     /**
      * The imported modules in dependency order — every module after the ones it imports.
      *
-     * [ModuleCompilationCache.imports] already holds the edges (importer -> imported), recorded
-     * for every `import!` regardless of its target space, so this is a depth-first post-order walk
-     * over that graph. Roots and each node's children are visited in canonical-path order, which
-     * keeps the result reproducible and reduces to the old path sort when nothing imports anything.
-     * A cycle cannot form — [ImportResolutionPass] rejects one — but the `visiting` guard keeps
-     * this total anyway rather than recursing forever if that ever changes.
+     * A depth-first post-order walk over [ModuleCompilationCache.imports] (importer -> imported).
+     * Nodes are visited in canonical-path order so the result is reproducible. [ImportResolutionPass]
+     * rejects cycles; the `visiting` guard keeps the walk total regardless.
      */
     private fun dependencyOrder(cache: ModuleCompilationCache): List<ParsedSource> {
         val ordered = mutableListOf<ParsedSource>()

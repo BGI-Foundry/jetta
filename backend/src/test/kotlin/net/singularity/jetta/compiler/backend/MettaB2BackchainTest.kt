@@ -11,7 +11,7 @@ import net.singularity.jetta.compiler.frontend.ir.Symbol
 import net.singularity.jetta.compiler.frontend.resolve.JvmMethod
 import net.singularity.jetta.runtime.JettaProgram
 
-class MettaB2BackchainTest : GeneratorTestBase() {
+class MettaB2BackchainTest : EmitterTestBase() {
     @Test
     fun `match inside function definition`() {
         compile(

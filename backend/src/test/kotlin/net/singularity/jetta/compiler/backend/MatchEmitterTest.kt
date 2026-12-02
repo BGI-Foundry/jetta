@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class MatchGeneratorTest : GeneratorTestBase() {
+class MatchEmitterTest : EmitterTestBase() {
     @Test
     fun `0 args match, 2 branches`() =
         compile(

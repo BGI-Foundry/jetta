@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
  * The compiler should compile the template as a lambda that receives
  * bindings and produces evaluated results.
  */
-class MatchNestedEvalTest : GeneratorTestBase() {
+class MatchNestedEvalTest : EmitterTestBase() {
     /**
      * Simplest case: match template calls a known function with a bound variable.
      *
@@ -66,6 +66,31 @@ class MatchNestedEvalTest : GeneratorTestBase() {
             val resolveAlice = resolveMethod.invoke(null, Symbol("Alice")) as List<*>
             assertTrue(resolveAlice.isNotEmpty(), "resolve(Alice) should evaluate lookup(Bob) and return [T]")
             assertTrue(resolveAlice.any { it.toString() == "T" })
+        }
+    }
+
+    @Test
+    fun `a template calls a function declared below it`() {
+        // Whether the template is a call must not depend on which rule comes first.
+        compile(
+            "NestedEvalOrder.metta",
+            $$"""
+                (Fact Alice)
+                (Fact Bob)
+                (Link Alice Bob)
+
+                (= (resolve $x) (match &self (Link $x $y) (lookup $y)))
+                (= (lookup $x) (match &self (Fact $x) T))
+            """.trimIndent(),
+            mapImpl, flatMapImpl
+        ) { context ->
+            registerExternals(context)
+        }.let { (result, messageCollector) ->
+            assertTrue(messageCollector.list().isEmpty())
+            val classes = result.toMap().toClasses()
+            JettaProgram.init("NestedEvalOrder")
+            val resolveMethod = classes["NestedEvalOrder"]!!.getMethod("resolve", Atom::class.java)
+            assertEquals("[T]", resolveMethod.invoke(null, Symbol("Alice")).toString())
         }
     }
 

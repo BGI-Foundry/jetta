@@ -13,9 +13,9 @@ import kotlin.test.assertTrue
  *
  * The shape is the reference `stdlib.metta`'s own `cdr-atom`: `(: cdr-atom (-> Expression
  * Expression))` with a body over `decons-atom` and `unify` that resolves to `Atom`. See
- * `FunctionGenerator.narrowReturnToExpression`.
+ * `FunctionEmitter.narrowReturnToExpression`.
  */
-class ExpressionReturnCoercionTest : GeneratorTestBase() {
+class ExpressionReturnCoercionTest : EmitterTestBase() {
     private fun String.d() = replace('_', '$')
 
     /** An inert application — data, hence `Atom` — returned from an `Expression`-declared function. */

@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
  * (no unresolved-symbol warnings, so [run] can require an empty collector); the application
  * case queries an undefined-function application and is checked with [runLenient].
  */
-class DocTest : GeneratorTestBase() {
+class DocTest : EmitterTestBase() {
 
     private fun run(name: String, code: String, allowWarnings: Boolean = false) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

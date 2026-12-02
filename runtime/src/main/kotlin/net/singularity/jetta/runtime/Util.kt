@@ -3,10 +3,7 @@ package net.singularity.jetta.runtime
 import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.runtime.functions.JettaFunction
 
-// Materialise a branch result against the bindings its branch installed AND foliate those
-// bindings onto the result so they survive to downstream map?/flat-map? stages. See
-// [Matcher.foliate] for the full rationale (per-branch binding isolation vs pop's last-wins
-// upward merge). No-op — plain value returned — when the branch bound nothing (hot path).
+// Materialise a branch result and foliate its bindings onto it — see [Matcher.foliate].
 private fun materialize(value: Any?): Any? = Matcher.foliate(value)
 
 @Suppress("unused")
@@ -33,15 +30,8 @@ fun simpleFlatMap(f: JettaFunction, list: List<Any?>): List<Any?> {
             Matcher.installBindings(element.bindings)
             element.atom
         } else element
-        // A branch that does not reduce to any value yields no results — it contributes
-        // nothing to the flattened bag (MeTTa non-determinism: an empty branch is dropped,
-        // not an error). A JettaFunction whose compiled body has no applicable clause hands
-        // back null here; treat that as the empty list. Tolerating it in the combinator (a)
-        // matches the semantics and (b) avoids a thrown NullPointerException on the hot path —
-        // exceptions must never be part of normal control flow.
-        // A branch whose result shape is only known at run time (a JIT dispatch that may reduce
-        // to a bag or to a single atom) hands back either. A scalar IS the singleton bag
-        // containing it — the same rule Assertions.normalizeActualResults applies.
+        // null (no applicable clause) is an empty branch and contributes nothing. A branch whose
+        // shape is only known at run time may return a bag or a scalar; a scalar is a singleton bag.
         when (val branch = f.apply(arrayOf(unwrapped))) {
             null -> {}
             is List<*> -> branch.forEach { result.add(materialize(it)) }

@@ -11,14 +11,14 @@ import kotlin.test.assertTrue
  *
  * A grounded op works on numbers, so an operand that is an ordinary symbol (`ln`) or a variable
  * with no binder is not something it can consume. hyperon leaves such an application as data
- * instead of failing. Before this, `(+ ln 2)` hit a `TODO` in `FunctionGenerator.type` and took the
+ * instead of failing. Before this, `(+ ln 2)` hit a `TODO` in `FunctionEmitter.type` and took the
  * whole compiler down, so these cases are also a crash regression guard.
  *
  * Each `!(assertEqualToResult …)` throws AssertionError from `__main` on a wrong answer, so a green
  * `invoke` IS the assertion. The cases with an unknown symbol compile with a "cannot resolve"
  * warning by design — those use [runLenient].
  */
-class UnreducedGroundedOpsTest : GeneratorTestBase() {
+class UnreducedGroundedOpsTest : EmitterTestBase() {
 
     private fun run(name: String, code: String, allowWarnings: Boolean = false) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

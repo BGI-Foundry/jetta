@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
  * A `&`-prefixed reference other than `&self` denotes a space keyed by that literal name,
  * created on first use (via SpaceRegistry.getOrCreate); `add-atom`/`match`/`get-atoms` all
  * route to it exactly like `&self`. `(match &kb $x $x)` — a bare-variable pattern — matches
- * EVERY atom in the space (it can't be indexed, so JettaProgram.match binds the variable to
+ * EVERY atom in the space (it can't be indexed, so Spaces.match binds the variable to
  * each stored atom and renders the template). Both landed to make the corpus `spaces3` pass.
  */
 class NamedSpaceMatchTest {
@@ -34,7 +34,7 @@ class NamedSpaceMatchTest {
     @Test
     fun `match works indirectly through a variable space argument`() {
         // A match-wrapper: `$sp` is bound to a named space at the call. `match`'s space
-        // parameter is Object, and JettaProgram.match resolves the Symbol to its space name,
+        // parameter is Object, and Spaces.match resolves the Symbol to its space name,
         // so the wrapped `(match $sp …)` no longer VerifyErrors on an Atom-vs-String space.
         ReplImpl().eval(
             """

@@ -6,7 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class AssertionTest : GeneratorTestBase() {
+class AssertionTest : EmitterTestBase() {
     @Test
     fun `assertions compile and main class loads`() {
         compile(
@@ -163,6 +163,32 @@ class AssertionTest : GeneratorTestBase() {
             val classes = result.toMap().toClasses()
             JettaProgram.init("AssertionSimpleCall")
             classes["AssertionSimpleCall"]!!.getMethod("__main").invoke(null)
+        }
+    }
+
+    /**
+     * An assertion that holds answers the unit atom `()`, a value like any other: it used to return
+     * void, so `(println! (assertEqual 2 2))` passed null and a `let` over one did not compile
+     * (metta-repl: `()`; tests/hyperon/h26).
+     */
+    @Test
+    fun `a passing assertion answers the unit atom`() {
+        compile(
+            "AssertionUnit.metta",
+            $$"""
+                !(assertEqualToResult (assertEqual 2 2) (()))
+                !(assertEqualToResult (let $x (assertEqual 2 2) ($x $x)) ((() ())))
+                !(assertEqualToResult (collapse (assertEqualToResult 2 (2))) ((())))
+            """.trimIndent(),
+            mapImpl, flatMapImpl
+        ) { context ->
+            registerExternals(context)
+        }.let { (result, messageCollector) ->
+            messageCollector.list().forEach(::println)
+            assertTrue(messageCollector.list().isEmpty())
+            val classes = result.toMap().toClasses()
+            JettaProgram.init("AssertionUnit")
+            classes["AssertionUnit"]!!.getMethod("__main").invoke(null)
         }
     }
 }

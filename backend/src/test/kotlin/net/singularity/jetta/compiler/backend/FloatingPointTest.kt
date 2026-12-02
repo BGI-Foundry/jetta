@@ -5,7 +5,7 @@ import net.singularity.jetta.compiler.frontend.ir.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-class FloatingPointTest : GeneratorTestBase() {
+class FloatingPointTest : EmitterTestBase() {
     @Test
     fun addDouble() {
         val expr = Expression(
@@ -15,9 +15,9 @@ class FloatingPointTest : GeneratorTestBase() {
             type = GroundedType.DOUBLE
         )
         val function = createFunc(expr)
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("AddDouble.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val r = clazz.getMethod(function.name, Double::class.java, Double::class.java).invoke(null, 1.0, 2.0)
@@ -33,9 +33,9 @@ class FloatingPointTest : GeneratorTestBase() {
             type = GroundedType.DOUBLE
         )
         val function = createFunc(expr)
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("AddDouble.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val r = clazz.getMethod(function.name, Double::class.java).invoke(null, 10.0)
@@ -56,9 +56,9 @@ class FloatingPointTest : GeneratorTestBase() {
             arrowType = ArrowType(types = listOf(GroundedType.INT, GroundedType.DOUBLE, GroundedType.DOUBLE)),
             body = expr
         )
-        val generator = Generator()
+        val emitter = Emitter()
         val source = ParsedSource("IntDoubleImplicitCast.metta", listOf(function))
-        val result = generator.generate(source)[0]
+        val result = emitter.emit(source)[0]
         writeResult(result)
         val clazz = result.getClass()
         val r = clazz.getMethod(function.name, Int::class.java, Double::class.java).invoke(null, 1, 2.0)

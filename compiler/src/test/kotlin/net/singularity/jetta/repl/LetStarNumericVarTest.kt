@@ -19,7 +19,7 @@ class LetStarNumericVarTest {
         // $b sees $a — sequential (let*), not parallel.
         ReplImpl().eval("!(let* ((_a 1) (_b (+ _a 1))) (+ _a _b))".d()).let {
             assertTrue(it.isSuccess, it.messages.toString())
-            assertEquals(3, it.result) // 1 + 2
+            assertEquals(3L, it.result) // 1 + 2
         }
     }
 
@@ -39,7 +39,7 @@ class LetStarNumericVarTest {
         // a `$1` match template. Here without a space, just exercising parse + let* + $1.
         ReplImpl().eval("!(let* ((_1 10) (_2 (+ _1 5))) (+ _1 _2))".d()).let {
             assertTrue(it.isSuccess, it.messages.toString())
-            assertEquals(25, it.result) // 10 + 15
+            assertEquals(25L, it.result) // 10 + 15
         }
     }
 }

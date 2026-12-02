@@ -6,7 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class ExternalCallsTest : GeneratorTestBase() {
+class ExternalCallsTest : EmitterTestBase() {
     @Test
     fun `call println! with boxed int arg`() =
         compile(

@@ -46,7 +46,7 @@ class VariableHeadDispatchTest {
         }
         r.eval("!(apply dbl 5)").let {
             assertTrue(it.isSuccess, it.messages.toString())
-            assertEquals(10, it.intValue())
+            assertEquals(10L, it.intValue())
         }
     }
 

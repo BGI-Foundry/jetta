@@ -322,8 +322,11 @@ RPAREN
 //   * a leading '=' when a name FOLLOWS it, so `=alpha` is one token. Bare '=' stays the
 //     EQUAL token that heads a rule — ANTLR's longest match picks IDENT only when at least
 //     one name character follows immediately, and `(= (f $x) $y)` has a space there.
+//   * a leading '|', so the inference turnstile `|-` (PLN's rule head) is one token. `|->` stays
+//     the LAMBDA token: on a tie in length ANTLR takes the rule declared first.
 IDENT
     : [a-zA-Z_&.%,] [a-zA-Z0-9_\-%*']* [!?]?
     | ':' ':' [a-zA-Z0-9_\-%*']* [!?]?
     | '=' [a-zA-Z_] [a-zA-Z0-9_\-%*']* [!?]?
+    | '|' [a-zA-Z0-9_\-%*'|]* [!?]?
     ;

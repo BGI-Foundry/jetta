@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
  *
  * The rule still reaches the space, so the reflective path is unchanged; only the JVM method goes.
  */
-class ShadowedBuiltinDefinitionTest : GeneratorTestBase() {
+class ShadowedBuiltinDefinitionTest : EmitterTestBase() {
     private fun String.d() = replace('_', '$')
 
     @Test

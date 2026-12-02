@@ -2,15 +2,13 @@ package net.singularity.jetta.repl
 
 import net.singularity.jetta.compiler.backend.CompilationResult
 import net.singularity.jetta.compiler.backend.DefaultRuntime
-import net.singularity.jetta.compiler.backend.Generator
+import net.singularity.jetta.compiler.backend.Emitter
 import net.singularity.jetta.compiler.backend.JettaRuntime
 import net.singularity.jetta.compiler.frontend.*
 import net.singularity.jetta.compiler.frontend.resolve.Context
-import net.singularity.jetta.compiler.frontend.rewrite.CompositeRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LambdaRewriter
-import net.singularity.jetta.compiler.frontend.rewrite.LetRewriter
 import net.singularity.jetta.compiler.frontend.rewrite.RewriteException
+import net.singularity.jetta.compiler.frontend.rewrite.preResolutionRewriter
 import net.singularity.jetta.compiler.logger.LogLevel
 import net.singularity.jetta.compiler.parser.antlr.AntlrParserFacadeImpl
 import net.singularity.jetta.compiler.backend.registerExternals
@@ -52,20 +50,16 @@ class ReplImpl(runtime: JettaRuntime = DefaultRuntime(), logLevel: LogLevel = Lo
         result.forEach(classLoader::add)
         val main = result.find { it.className == filename }!!
         val clazz = classLoader.loadClass(main.className)
-        // Expose the live resolved environment to JIT-eval for the duration of this run:
-        // `(eval '(expr))` executed inside __main forks `context` to resolve user
-        // functions and links against their compiled classes in `classLoader`. Cleared
-        // afterwards so it can't leak into a later, unrelated run.
+        // Expose the live environment to JIT-eval for this run only, so `eval` can resolve and
+        // link user functions; cleared afterwards.
         JitEnvRegistry.install(JitEnv(context, classLoader, context.getSpace()))
         try {
             val method = clazz.getMethod(FunctionRewriter.MAIN)
             return EvalResult(method.invoke(null), messages, true)
         } catch (_: NoSuchMethodException) {
         } catch (e: InvocationTargetException) {
-            // A top-level `(Error …)` ends the program it appears in, and here that program is
-            // one REPL line: the error IS this line's result, exactly as the reference REPL
-            // prints it, and the next line is still accepted. Anything else keeps propagating
-            // wrapped, as it did before this arm existed.
+            // A top-level `(Error …)` ends only this REPL line: it is the line's result, as the
+            // reference REPL prints it. Anything else propagates.
             val error = (e.targetException as? MettaError) ?: throw e
             return EvalResult(error.error, messages, true)
         } finally {
@@ -81,16 +75,7 @@ class ReplImpl(runtime: JettaRuntime = DefaultRuntime(), logLevel: LogLevel = Lo
 
     private fun compile(filename: String, code: String): List<CompilationResult> {
         val parser = createParserFacade()
-        val rewriter = CompositeRewriter()
-        rewriter.add {
-            FunctionRewriter(
-                messageCollector, context.getSpace(),
-                isReducibleName = { context.resolve(it) != null },
-                inertParamsOf = { context.resolve(it)?.jvmMethod?.inertAtomParams.orEmpty() },
-            )
-        }
-        rewriter.add { LetRewriter() }
-        rewriter.add { LambdaRewriter(messageCollector) }
+        val rewriter = preResolutionRewriter(context, messageCollector)
         val parsed = parser.parse(Source(filename, code), messageCollector)
         val result = try {
             rewriter.rewrite(parsed).let { context.resolve(it) }
@@ -99,8 +84,8 @@ class ReplImpl(runtime: JettaRuntime = DefaultRuntime(), logLevel: LogLevel = Lo
         }
         result.let {
             if (messageCollector.list().isNotEmpty()) return listOf()
-            val generator = Generator()
-            return generator.generate(it)
+            val emitter = Emitter()
+            return emitter.emit(it)
         }
     }
 

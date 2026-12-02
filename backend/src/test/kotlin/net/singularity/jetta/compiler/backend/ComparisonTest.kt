@@ -4,7 +4,7 @@ import org.junit.jupiter.api.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class ComparisonTest : GeneratorTestBase() {
+class ComparisonTest : EmitterTestBase() {
     @Test
     fun lt() =
         compile(

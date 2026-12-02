@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
  *
  * A green `invoke` IS the assertion (each `!(assertEqual …)` throws from `__main` on a wrong answer).
  */
-class OrderedTopLevelTest : GeneratorTestBase() {
+class OrderedTopLevelTest : EmitterTestBase() {
 
     private fun run(name: String, code: String, allowWarnings: Boolean = false) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

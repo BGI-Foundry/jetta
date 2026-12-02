@@ -86,7 +86,12 @@ class JettaVisitorImpl(private val filename: String) : JettaBaseVisitor<Any?>() 
 
     override fun visitNumber(ctx: JettaParser.NumberContext): Atom {
         ctx.integer()?.let {
-            return Grounded(it.text.toInt(), mkPosition(ctx.position))
+            // hyperon's integers are 64-bit: one past the int range is a Long, past i64 an error.
+            // An integer literal is a Long, hyperon's i64; the resolver narrows one that fits to an
+            // int where a declared `Int` takes it. A small value stays an `Int` object for the data
+            // it builds, equal to the Long by value.
+            val value: Any = it.text.toIntOrNull() ?: it.text.toLong()
+            return Grounded(value, mkPosition(ctx.position)).apply { type = GroundedType.LONG }
         }
         ctx.long()?.let {
             return Grounded(it.text.substring(0, it.text.length - 1).toLong(),

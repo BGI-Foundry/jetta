@@ -7,14 +7,14 @@ import kotlin.test.assertTrue
 
 /**
  * A rule that reaches the space only at run time, through `add-atom`, answers the calls to its
- * head (`FunctionRewriter.dynamicHeads` -> `JettaProgram.__reduce`) — the corpus's
+ * head (`FunctionRewriter.dynamicHeads` -> `Evaluation.__reduce`) — the corpus's
  * `spacefunction.metta` and `fibadd.metta`. Before, `(g 3 4)` after
  * `!(add-atom &self (= (g $x $y) (+ $x $y)))` compiled as the data `(g 3 4)`.
  *
  * Each program asserts via `!(assertEqual …)`; a wrong answer throws AssertionError from
  * `__main`, so a green `invoke` IS the assertion.
  */
-class RuntimeRuleTest : GeneratorTestBase() {
+class RuntimeRuleTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }
@@ -82,6 +82,23 @@ class RuntimeRuleTest : GeneratorTestBase() {
         """.trimIndent()
     )
 
+    /**
+     * A rule body that builds a rule or a type declaration answers it as a term; the type
+     * inferrer had no case for `=`/`:` there and stopped on a TODO (metta-repl; tests/hyperon/h27).
+     */
+    @Test
+    fun `a rule form in a body is a term`() = run(
+        "RuntimeRuleFormInBody",
+        $$"""
+            (= (mk $x) (= (q $x) done))
+            (= (ty $x) (: $x Number))
+            !(assertEqualToResult (mk 1) ((= (q 1) done)))
+            !(assertEqualToResult (ty a) ((: a Number)))
+            !(add-atom &self (mk 2))
+            !(assertEqualToResult (q 2) ((q 2)))
+        """.trimIndent()
+    )
+
     /** A `(= (h …) $x)` in a `match` pattern is a query, not a rule: `h` stays data. */
     @Test
     fun `an equality pattern in a match does not make its head runtime-called`() = run(
@@ -122,6 +139,19 @@ class RuntimeRuleTest : GeneratorTestBase() {
             !(assertEqual (superpose ((wu1) (wu2))) (full))
             !(assertEqualToResult (superpose ((two) (wu2) c)) (a b (full) c))
             !(assertEqualToResult (superpose ((a b) (c d))) ((a b) (c d)))
+        """.trimIndent()
+    )
+
+    /**
+     * An element is evaluated as a whole, so a call inside a data tuple multiplies out within that
+     * element only (corpus mettaset, measured on metta-repl). It was a product across elements.
+     */
+    @Test
+    fun `superpose evaluates each element of its tuple on its own`() = run(
+        "SuperposeElementCalls",
+        $$"""
+            !(assertEqualToResult (superpose ((1 (superpose (a b))) (2 c))) ((1 a) (1 b) (2 c)))
+            !(assertEqualToResult (superpose ((1 (quote (two))) (2 c))) ((1 (quote (two))) (2 c)))
         """.trimIndent()
     )
 

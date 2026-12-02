@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
  * A `match` whose TEMPLATE is a grounded-operator expression must be EVALUATED after the
  * bindings are substituted (hyperon semantics), not returned inert. E.g.
  * `(match &self (, (Venus orbit $x au) (Mars orbit $y au)) (- $y $x))` yields `0.8`, not the
- * unreduced `(- 1.5 0.7)`. The rewriter routes such templates to `JettaProgram.matchReduce`.
+ * unreduced `(- 1.5 0.7)`. The rewriter routes such templates to `Spaces.matchReduce`.
  * This is the mechanism that closes the last `c2_spaces` assert.
  */
 class MatchTemplateReductionTest {

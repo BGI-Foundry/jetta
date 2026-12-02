@@ -6,27 +6,20 @@ import net.singularity.jetta.compiler.frontend.ir.Grounded
 import java.lang.invoke.MethodHandle
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
+import java.lang.invoke.SwitchPoint
 import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 
 /**
- * The runtime half of P1 variable-head dispatch: a `name → compiled-method` linker table
- * for a COMPILED (AOT) JeTTa binary. Loaded from the first four columns of `<program>.jctx` — the
- * module interface, whose remaining columns serve the compiler — by `JettaProgram.init`,
- * it lets [JettaCallSite.dispatch] resolve `($f x)` — where `$f` is a Symbol naming a user
- * function — by LINKING against that function's already-loaded compiled JVM method, instead
- * of leaving the application inert (the AOT binary has no `JitEnv`, so it cannot JIT-compile
- * the application the way the REPL does).
+ * A `name → compiled-method` linker table for variable-head dispatch in a compiled program.
+ * Loaded by `JettaProgram.init` from the first four columns of `<program>.jctx` (the remaining
+ * columns serve the compiler), it lets [JettaCallSite.dispatch] resolve `($f x)`, with `$f` naming
+ * a user function, by linking against that function's compiled method. Grounded operators are
+ * seeded too ([GroundedOps]).
  *
- * Each entry holds a [MethodHandle] found via `findStatic` on the owning class, plus the
- * function's declared JVM parameter/return types so [invoke] can bridge JeTTa's boxed
- * `Atom`/`Grounded` call-site values to the method's actual primitive/`Atom` parameters and
- * box the result back to an `Atom`.
- *
- * This is the correctness step. The speed step (P2) replaces the per-call registry lookup
- * with a polymorphic-inline-cache `MutableCallSite`; this table stays the source of truth it
- * relinks against.
+ * Each entry holds a [MethodHandle] plus the declared JVM parameter/return types, from which
+ * [Entry.boxed] adapts it to call-site values: boxed `Atom`/`Grounded` arguments in, an atom out.
  */
 object JettaLinkRegistry {
 
@@ -38,12 +31,29 @@ object JettaLinkRegistry {
         val multivalued: Boolean,
         /** A grounded operator (`+`/`-`/…): a null result means "not computable" — leave inert. */
         val groundedOp: Boolean = false,
-    )
+        /** The module that defines it (the `.jctx` owner column); null for a grounded operator. */
+        val owner: String? = null,
+    ) {
+        /** The method as `(Object[])Object` over call-site values; see [boxedHandle]. */
+        val boxed: MethodHandle by lazy { boxedHandle(handle, paramTypes, multivalued) }
+    }
 
     private val table = HashMap<String, Entry>()
 
+    /**
+     * Invalidated whenever the table is cleared, so a call site that cached an [Entry]
+     * ([DispatchSite]) drops it when another program is loaded.
+     */
+    @Volatile
+    var epoch = SwitchPoint()
+        private set
+
     /** Clear the table. Called by [JettaProgram.init] before (re)loading a program. */
-    fun reset() = table.clear()
+    fun reset() {
+        table.clear()
+        SwitchPoint.invalidateAll(arrayOf(epoch))
+        epoch = SwitchPoint()
+    }
 
     fun lookup(name: String): Entry? = table[name]
 
@@ -51,8 +61,7 @@ object JettaLinkRegistry {
      * Load `<programName>.jctx` from [dataDir] and resolve every entry against [loader].
      * Missing file → no-op (a program with no linkable functions, or run without artifacts).
      * A single entry that fails to resolve (class not on the classpath, method absent) is
-     * skipped rather than aborting the whole load — the worst case is that one dynamic
-     * application falls back to rule reduction, exactly as before P1.
+     * skipped rather than aborting the whole load; that application falls back to rule reduction.
      */
     fun load(dataDir: Path, programName: String, loader: ClassLoader) {
         reset()
@@ -63,17 +72,15 @@ object JettaLinkRegistry {
         file.readText().lineSequence().forEach { line ->
             if (line.isBlank()) return@forEach
             val parts = line.split('\t')
-            // At least the four linking columns. A `.jctx` also carries the compile-time interface
-            // (declared type, `Atom`-parameter flavours) in later columns, which nothing here needs
-            // — accepting extra columns rather than requiring exactly four is what lets the artifact
-            // grow for the compiler without breaking an older runtime.
+            // At least the four linking columns; later columns carry the compile-time interface and
+            // are ignored, so the artifact can grow without breaking an older runtime.
             if (parts.size < 4) return@forEach
             val (name, owner, descriptor, multivalued) = parts
             try {
                 val ownerClass = Class.forName(owner.replace('/', '.'), false, loader)
                 val mt = MethodType.fromMethodDescriptorString(descriptor, loader)
                 val handle = lookup.findStatic(ownerClass, name, mt)
-                table[name] = Entry(handle, mt.parameterArray(), mt.returnType(), multivalued.toBoolean())
+                table[name] = Entry(handle, mt.parameterArray(), mt.returnType(), multivalued.toBoolean(), owner = owner)
             } catch (_: ReflectiveOperationException) {
                 // Unresolvable link — leave it out; dispatch falls back to rule reduction.
             }
@@ -103,45 +110,45 @@ object JettaLinkRegistry {
 
     /**
      * Invoke the linked method for [entry] with JeTTa call-site [args] (boxed `Atom`s /
-     * `Grounded` wrappers). Each arg is [coerce]d to the method's declared parameter type,
-     * the method is invoked through a generic `(Object…)Object` view (so the JVM unboxes
-     * primitives on the way in and boxes on the way out), and the result is normalized to an
-     * `Atom` (single-valued) or returned as the `List` bag (multivalued).
+     * `Grounded` wrappers): the [Entry.boxed] view, a `List` bag for a multivalued method.
      */
-    fun invoke(entry: Entry, args: Array<Any?>): Any? {
-        val coerced = arrayOfNulls<Any?>(args.size)
-        for (i in args.indices) coerced[i] = coerce(args[i], entry.paramTypes[i])
-        val generic = entry.handle.asType(MethodType.genericMethodType(entry.paramTypes.size))
-        val result = generic.invokeWithArguments(*coerced)
-        if (entry.multivalued) return result // already a List<Atom>
-        return when (result) {
-            is Atom -> result
-            null -> result
-            else -> Grounded(result) // box a primitive/String result so it composes as data
-        }
-    }
+    fun invoke(entry: Entry, args: Array<Any?>): Any? = entry.boxed.invoke(args)
 
     /**
-     * Bridge one boxed call-site value to the declared JVM parameter [target]. For a primitive
-     * or `String` parameter we unwrap the `Grounded`/`BoundAtom` envelope to the raw value
-     * (`asType` then unboxes the `Number`/`Boolean`); for an `Atom`/`Expression`/`Object`
-     * parameter we pass the atom form unchanged, wrapping a still-raw value in `Grounded`.
+     * [handle] adapted to call-site values: each argument is bridged to its declared parameter
+     * type ([asInt] … [asAtom]), the arguments arrive as one `Object[]`, and a single-valued result
+     * is boxed as an atom ([boxResult]). Built once per entry, so the JIT sees one constant handle.
      */
-    private fun coerce(value: Any?, target: Class<*>): Any? {
-        val unwrapped = unwrap(value)
-        return when (target) {
-            Int::class.javaPrimitiveType, Integer::class.java -> (unwrapped as Number).toInt()
-            Long::class.javaPrimitiveType, java.lang.Long::class.java -> (unwrapped as Number).toLong()
-            Double::class.javaPrimitiveType, java.lang.Double::class.java -> (unwrapped as Number).toDouble()
-            Boolean::class.javaPrimitiveType, java.lang.Boolean::class.java -> unwrapped as Boolean
-            String::class.java -> unwrapped as String
-            else -> when (value) { // Atom / Expression / Object param: keep the atom form
-                is BoundAtom -> value.atom
-                is Atom -> value
-                null -> null
-                else -> Grounded(value)
-            }
+    private fun boxedHandle(handle: MethodHandle, paramTypes: Array<Class<*>>, multivalued: Boolean): MethodHandle {
+        val filters = Array(paramTypes.size) { i ->
+            val target = paramTypes[i]
+            BRIDGES[target.kotlin.javaPrimitiveType ?: target]?.asType(MethodType.methodType(target, Any::class.java))
+                ?: BRIDGE_ATOM.asType(MethodType.methodType(target, Any::class.java))
         }
+        val bridged = MethodHandles.filterArguments(handle.asFixedArity(), 0, *filters)
+        val generic = bridged.asType(bridged.type().changeReturnType(Any::class.java))
+        val result = if (multivalued) generic else MethodHandles.filterReturnValue(generic, BOX_RESULT)
+        return result.asSpreader(Array<Any?>::class.java, paramTypes.size)
+    }
+
+    // Bridges from a call-site value to a parameter. A primitive or `String` parameter takes the raw
+    // value under the `BoundAtom`/`Grounded` envelope; any other parameter takes the atom form.
+    @JvmStatic private fun asInt(value: Any?): Int = (unwrap(value) as Number).toInt()
+    @JvmStatic private fun asLong(value: Any?): Long = (unwrap(value) as Number).toLong()
+    @JvmStatic private fun asDouble(value: Any?): Double = (unwrap(value) as Number).toDouble()
+    @JvmStatic private fun asBoolean(value: Any?): Boolean = unwrap(value) as Boolean
+    @JvmStatic private fun asString(value: Any?): String = unwrap(value) as String
+    @JvmStatic private fun asAtom(value: Any?): Any? = when (value) {
+        is BoundAtom -> value.atom
+        is Atom -> value
+        null -> null
+        else -> Grounded(value)
+    }
+
+    /** A single-valued result composes as data: a primitive or `String` is boxed in `Grounded`. */
+    @JvmStatic private fun boxResult(result: Any?): Any? = when (result) {
+        is Atom, null -> result
+        else -> Grounded(result)
     }
 
     /** Strip `BoundAtom`/`Grounded` envelopes down to the raw underlying value. */
@@ -150,4 +157,18 @@ object JettaLinkRegistry {
         is Grounded<*> -> value.value
         else -> value
     }
+
+    private val SELF = MethodHandles.lookup()
+    private fun bridge(name: String, type: Class<*>): MethodHandle =
+        SELF.findStatic(JettaLinkRegistry::class.java, name, MethodType.methodType(type, Any::class.java))
+
+    private val BRIDGES: Map<Class<*>, MethodHandle> = mapOf(
+        Int::class.javaPrimitiveType!! to bridge("asInt", Int::class.javaPrimitiveType!!),
+        Long::class.javaPrimitiveType!! to bridge("asLong", Long::class.javaPrimitiveType!!),
+        Double::class.javaPrimitiveType!! to bridge("asDouble", Double::class.javaPrimitiveType!!),
+        Boolean::class.javaPrimitiveType!! to bridge("asBoolean", Boolean::class.javaPrimitiveType!!),
+        String::class.java to bridge("asString", String::class.java),
+    )
+    private val BRIDGE_ATOM = bridge("asAtom", Any::class.java)
+    private val BOX_RESULT = bridge("boxResult", Any::class.java)
 }

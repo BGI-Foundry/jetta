@@ -12,3 +12,8 @@ class BoundAtom(val atom: Atom, val bindings: Map<String, Atom>) : Atom {
     override val id: Int get() = atom.id
     override fun toString(): String = atom.toString()
 }
+/** The atom without its binding snapshot. */
+fun Atom.bare(): Atom = if (this is BoundAtom) atom else this
+
+/** A runtime value without its [BoundAtom] envelope; any other value as it is. */
+fun Any?.bare(): Any? = if (this is BoundAtom) atom else this

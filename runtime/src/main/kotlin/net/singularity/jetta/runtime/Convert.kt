@@ -4,8 +4,8 @@ import net.singularity.jetta.compiler.frontend.ir.Atom
 import net.singularity.jetta.compiler.frontend.ir.BoundAtom
 import net.singularity.jetta.compiler.frontend.ir.Expression
 import net.singularity.jetta.compiler.frontend.ir.Grounded
-import net.singularity.jetta.compiler.frontend.ir.Special
-import net.singularity.jetta.compiler.frontend.ir.Symbol
+import net.singularity.jetta.compiler.frontend.ir.isAnyQuoteHead
+import net.singularity.jetta.compiler.frontend.ir.bare
 
 /**
  * Runtime support for MeTTa's non-determinism primitives `superpose` and `collapse`
@@ -16,12 +16,9 @@ object Convert {
     /**
      * Strip a value out of its MeTTa envelope, if it has one.
      *
-     * An `Object`-typed slot — what a parameter or return declared `Any` (or `Number`, which
-     * erases to it) compiles to — may legitimately hold either a `Grounded` wrapping the value or
-     * the bare box: the call site boxes a computed primitive, while a value that travelled as data
-     * arrives wrapped. Code that reads such a slot as a primitive has to accept both, so it goes
-     * through here instead of casting straight to `Grounded`. `Atom`-typed slots hold Atoms by
-     * construction and keep their direct unwrap — this is not on that path.
+     * An `Object`-typed slot (declared `Any` or `Number`) may hold either a `Grounded` (a value
+     * that travelled as data) or a bare box (a computed primitive); reading it as a primitive
+     * goes through here instead of casting to `Grounded`.
      */
     @JvmStatic
     fun unwrapValue(value: Any?): Any? = when (value) {
@@ -38,7 +35,7 @@ object Convert {
      */
     @JvmStatic
     fun superpose(tuple: Atom): List<Atom> =
-        when (val t = if (tuple is BoundAtom) tuple.atom else tuple) {
+        when (val t = tuple.bare()) {
             is Expression -> t.atoms
             else -> listOf(t)
         }
@@ -48,36 +45,27 @@ object Convert {
     fun __superpose(tuple: Atom): List<Atom> = superpose(tuple)
 
     /**
-     * `empty` — the empty non-deterministic result (hyperon stdlib): zero branches, i.e. an
-     * empty bag. Used to PRUNE a branch — `(if (> $d 0) … (empty))` contributes nothing at the
-     * base case, so a `flat-map?`/`map?` over it drops that alternative entirely (rather than
-     * carrying an inert `(empty)` datum forward). Equivalent to `(superpose ())`.
+     * `empty` — the empty non-deterministic result: zero branches, so it prunes the branch it
+     * appears in, as in `(if (> $d 0) … (empty))`. Equivalent to `(superpose ())`.
      */
     @JvmStatic
     fun empty(): List<Atom> = emptyList()
 
     /**
-     * `unique` — a non-determinism barrier that removes DUPLICATE results, keeping the distinct
-     * ones (still a multivalued bag). Consumes the whole bag of its argument (like [collapse] /
-     * [once]) — arriving as a [List] when the argument is multivalued, a bare [Atom] otherwise —
-     * and dedupes by structural [Atom] equality, preserving first-seen order.
-     */
-    /**
-     * `__unquote` — strip ONE `quote` layer: `(quote X) → X`. The runtime half of a Form-2
-     * pattern-`let` `(let (quote $v) VAL BODY)`, which binds `$v` to the CONTENT of VAL's quote
-     * (LetRewriter lowers it to `(let $v (__unquote VAL) BODY)`). A value that is not a
-     * `(quote X)` is returned unchanged — the pattern simply didn't match a quote wrapper.
-     * Internal: the user-level `unquote` is the library's rule.
+     * `__unquote` — strip one `quote` layer: `(quote X) → X`, anything else unchanged. The
+     * runtime half of a pattern-`let` `(let (quote $v) VAL BODY)`, which LetRewriter lowers to
+     * `(let $v (__unquote VAL) BODY)`. The user-level `unquote` is the library's rule.
      */
     @JvmStatic
     fun __unquote(value: Any?): Atom {
-        val a = (if (value is BoundAtom) value.atom else value) as Atom
-        return if (a is Expression && a.atoms.size == 2 && isQuoteHead(a.atoms[0])) a.atoms[1] else a
+        val a = value.bare() as Atom
+        return if (a is Expression && a.atoms.size == 2 && a.atoms[0].isAnyQuoteHead()) a.atoms[1] else a
     }
 
-    private fun isQuoteHead(head: Atom): Boolean =
-        (head as? Symbol)?.name == "quote" || (head as? Special)?.value == "quote"
-
+    /**
+     * `unique` — a non-determinism barrier that drops duplicate results (structural equality),
+     * keeping first-seen order. The argument arrives as a [List] when multivalued, else bare.
+     */
     @JvmStatic
     fun unique(value: Any?): List<Atom> {
         val bag = when (value) {
@@ -87,7 +75,7 @@ object Convert {
         }
         val distinct = LinkedHashSet<Atom>()
         bag.forEach {
-            when (val x = if (it is BoundAtom) it.atom else it) {
+            when (val x = it.bare()) {
                 is Atom -> distinct.add(x)
                 else -> distinct.add(Grounded(x))
             }
@@ -105,9 +93,8 @@ object Convert {
      */
     @JvmStatic
     fun collapse(value: Any?): Atom {
-        // A scalar call hands its value over as it was computed: a grounded result of a function
-        // typed `Int` arrives as a boxed `Integer`, not as an atom (multicall, caseempty).
-        fun unwrap(a: Any?): Atom = when (val x = if (a is BoundAtom) a.atom else a) {
+        // A scalar call's value may arrive unwrapped, e.g. a boxed `Integer` from an `Int` function.
+        fun unwrap(a: Any?): Atom = when (val x = a.bare()) {
             is Atom -> x
             else -> Grounded(x)
         }
@@ -115,6 +102,52 @@ object Convert {
             null -> Expression(emptyList())
             is List<*> -> Expression(value.map { unwrap(it) })
             else -> Expression(listOf(unwrap(value)))
+        }
+    }
+
+    /**
+     * One result's bindings as a grounded value, the second half of a `collapse-bind` pair.
+     * Printed as hyperon prints a `Bindings` atom: `{ $y = $z }`, `{  }` when empty.
+     */
+    class Bindings(val map: Map<String, Atom>) {
+        override fun toString(): String =
+            map.entries.joinToString(", ", "{ ", " }") { (k, v) -> "${if (k.startsWith("$")) k else "$$k"} = $v" }
+
+        override fun equals(other: Any?): Boolean = other is Bindings && other.map == map
+        override fun hashCode(): Int = map.hashCode()
+    }
+
+    /**
+     * `collapse-bind` — minimal MeTTa's collapse: the WHOLE result bag of its argument as one
+     * expression of `(atom bindings)` pairs, each result keeping the bindings it was produced under.
+     * A barrier like `collapse`, so the argument arrives as the full [List].
+     */
+    @JvmStatic
+    fun `collapse-bind`(value: Any?): Atom {
+        fun pair(a: Any?): Atom = when (a) {
+            is BoundAtom -> Expression(listOf(a.atom, Grounded(Bindings(a.bindings))))
+            is Atom -> Expression(listOf(a, Grounded(Bindings(emptyMap()))))
+            else -> Expression(listOf(Grounded(a), Grounded(Bindings(emptyMap()))))
+        }
+        return when (value) {
+            null -> Expression(emptyList())
+            is List<*> -> Expression(value.map(::pair))
+            else -> Expression(listOf(pair(value)))
+        }
+    }
+
+    /**
+     * `superpose-bind` — the inverse of [`collapse-bind`]: each `(atom bindings)` pair becomes a
+     * branch answering the atom under its bindings.
+     */
+    @JvmStatic
+    fun `superpose-bind`(pairs: Atom): List<Atom> {
+        val tuple = pairs.bare() as? Expression ?: return listOf(pairs.bare())
+        return tuple.atoms.map { p ->
+            val pair = p.bare()
+            if (pair !is Expression || pair.atoms.size != 2) return@map pair
+            val bindings = ((pair.atoms[1] as? Grounded<*>)?.value as? Bindings)?.map.orEmpty()
+            if (bindings.isEmpty()) pair.atoms[0] else BoundAtom(pair.atoms[0], bindings)
         }
     }
 
@@ -131,22 +164,20 @@ object Convert {
             is List<*> -> value.firstOrNull()
             else -> value
         } ?: return Expression(emptyList())
-        return (if (first is BoundAtom) first.atom else first) as Atom
+        return first.bare() as Atom
     }
 
     /**
-     * `msort` — sort the elements of a tuple into a canonical (deterministic) order, by the
-     * atoms' textual form. Its typical use is `(msort (collapse …))`: `collapse` gathers a
-     * nondeterministic bag into an [Expression], and `msort` makes that bag order-independent
-     * so it can be compared against an expected literal. A non-Expression argument (already a
-     * single value) is returned unchanged.
+     * `msort` — sort a tuple's elements into a canonical order ([compareAtoms]), typically
+     * `(msort (collapse …))` to make a result bag comparable to a literal. A non-Expression
+     * argument is returned unchanged.
      */
     @JvmStatic
     fun msort(value: Any?): Atom {
         val atom = when (value) {
             is BoundAtom -> value.atom
             is Atom -> value
-            is List<*> -> Expression(value.map { (if (it is BoundAtom) it.atom else it) as Atom })
+            is List<*> -> Expression(value.map { it.bare() as Atom })
             else -> return Expression(emptyList())
         }
         return when (atom) {
@@ -156,10 +187,9 @@ object Convert {
     }
 
     /**
-     * Canonical structural order over atoms, matching hyperon's `msort`. Expressions are
-     * compared element-wise with a shorter prefix ordering FIRST — so `(wu)` precedes
-     * `(wu 42)` — rather than by raw text (where the `)` vs space at the divergence point
-     * would flip them). Leaves fall back to their textual form and sort before expressions.
+     * Canonical structural order over atoms, matching hyperon's `msort`. Expressions compare
+     * element-wise, a shorter prefix first (`(wu)` before `(wu 42)`); leaves compare by text
+     * and sort before expressions.
      */
     private fun compareAtoms(a: Atom, b: Atom): Int = when {
         a is Expression && b is Expression -> {

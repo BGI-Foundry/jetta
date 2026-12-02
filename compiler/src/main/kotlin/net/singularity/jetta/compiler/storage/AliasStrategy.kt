@@ -8,9 +8,8 @@ import net.singularity.jetta.runtime.space.Space
 import java.nio.file.Path
 
 /**
- * Stub for the alias / Import-As storage model. Reserved for Track 2E.5 — meant for
- * side-by-side comparison against [DeepCopyStrategy] when discussing canonical
- * Import semantics with the MeTTa creators. Not selectable from the CLI in v1.
+ * Stub for an alias / import-as storage model, an alternative to [DeepCopyStrategy].
+ * Not implemented and not selectable from the CLI.
  */
 object AliasStrategy : StorageStrategy {
     override val kind: String = "alias"

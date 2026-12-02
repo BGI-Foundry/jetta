@@ -12,10 +12,10 @@ import kotlin.test.assertTrue
  *
  * A `contains`-style predicate exercises each fix at once:
  *  1. `(if ($condition $head) …)` — a higher-order `(-> Atom Bool)` call used as a condition. Its
- *     result is unboxed to a primitive by generateLambdaCall, but the call node resolved to `Any`;
+ *     result is unboxed to a primitive by emitLambdaCall, but the call node resolved to `Any`;
  *     `pushValueAsCondition` must re-box off the real stack shape before `isTruthy(Object)`.
  *  2. `(contains $tail $condition)` — `$tail` is bound from `cdr-atom : (-> Atom Atom)` (slot `Atom`)
- *     yet the recursive call's parameter is `Expression`; generateLoadVar must downcast the widened
+ *     yet the recursive call's parameter is `Expression`; emitLoadVar must downcast the widened
  *     `Atom` slot to `Expression`.
  *  3. `contains` returns `Bool` but its body is a `let`-lambda typed `Any` (an Object on the stack);
  *     coerceForReturn must coerce that reference to the primitive via `isTruthy`.
@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
  * Each program asserts via `!(assertEqual …)`; a wrong answer throws AssertionError from `__main`,
  * so a green `invoke` IS the assertion.
  */
-class HigherOrderPredicateTest : GeneratorTestBase() {
+class HigherOrderPredicateTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

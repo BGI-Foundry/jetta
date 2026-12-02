@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
  * Each program asserts via `!(assertEqual …)`; a wrong answer throws AssertionError out of
  * `__main`, so a green `invoke` IS the assertion.
  */
-class MathOpsTest : GeneratorTestBase() {
+class MathOpsTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

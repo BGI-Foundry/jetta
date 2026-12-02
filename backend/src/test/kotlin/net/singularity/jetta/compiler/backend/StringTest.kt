@@ -9,7 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class StringTest : GeneratorTestBase() {
+class StringTest : EmitterTestBase() {
     @Test
     fun `compile hello world`(): Unit =
         compile(

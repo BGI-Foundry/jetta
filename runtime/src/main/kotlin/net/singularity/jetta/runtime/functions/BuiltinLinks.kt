@@ -12,14 +12,11 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The compiler's BUILTINS, linkable by name at run time — `cdr-atom`, `cons-atom`, `size-atom`, … —
- * for [JettaCallSite.reduceTemplateBag], which reduces a term handed over as data.
+ * for [Evaluator.evaluate], which reduces a term handed over as data.
  *
- * [JettaLinkRegistry] holds what a program's `.jctx` names, which is its own functions and the
- * grounded operators; a builtin is compiled to an `INVOKESTATIC` and never appears there. So a term
- * a meta-typed parameter held unevaluated could not be forced when it called one: `(cdr-atom (a b))`
- * stayed inert, and a recursion walking a held expression down to `()` never reached it. The table
- * is read off the same `registerExternals` the compiler uses, so the two cannot disagree, and it is
- * built on the first miss rather than per program: most programs never force a term at all.
+ * [JettaLinkRegistry] holds only what a program's `.jctx` names (its functions and the grounded
+ * operators); builtins compile to `INVOKESTATIC` and never appear there. The table is read off the
+ * same `registerExternals` the compiler uses, so the two cannot disagree, and is built lazily.
  *
  * A builtin whose descriptor is `void` has no value to answer with and is left out.
  */

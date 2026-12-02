@@ -6,6 +6,7 @@ import net.singularity.jetta.compiler.frontend.ir.Variable
 import net.singularity.jetta.runtime.space.IndexSerializer
 import net.singularity.jetta.runtime.space.IndexerImpl
 import net.singularity.jetta.runtime.space.SpaceImpl
+import net.singularity.jetta.runtime.space.atoms.toAtom
 import java.nio.file.Files
 import java.util.UUID
 import kotlin.test.Test
@@ -94,6 +95,35 @@ class UnboundMatchSlotTest {
             assertEquals(1, restored.size())
             assertNull(restored.getMatch(0).getBinding(0), "the unbound slot survives the round-trip")
             assertEquals(-1, restored.getMatch(0).storeIndexOrNull(), "no store position to point at")
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    /**
+     * A match against a stored fact with variables carries the substitution of those variables:
+     * `(foo $y $y)` queried by `(foo baz $z)` binds `$y := baz`, so `$z` is `baz`. The `.jtsi` file
+     * did not record it, and the restored index answered `$z := $y`.
+     */
+    @Test
+    fun `space variable substitutions round-trip through the packed file format`() {
+        val space = SpaceImpl().apply { enablePerCallBindings = false }
+        space.add(Expression(Symbol("foo"), Variable("y"), Variable("y")))
+
+        val pattern = Expression(Symbol("foo"), Symbol("baz"), Variable("z"))
+        val indexer = IndexerImpl(pattern).also { it.index(space, pattern) }
+        val live = indexer.getPackedIndex().resolve(0, space)
+
+        val spaceId = UUID.randomUUID()
+        val file = Files.createTempFile("jetta-space-vars", ".jtsi")
+        try {
+            IndexSerializer.serialize(indexer, spaceId, "idx-0", file)
+            val restored = IndexSerializer.deserialize(file, spaceId).getPackedIndex()
+
+            assertEquals(1, restored.size())
+            assertEquals(indexer.getPackedIndex().getSpaceVarSubstitutions(0), restored.getSpaceVarSubstitutions(0))
+            assertEquals(Symbol("baz"), live["z"]?.toAtom(), "the live index binds \$z to what the pattern gave \$y")
+            assertEquals(Symbol("baz"), restored.resolve(0, space)["z"]?.toAtom(), "the restored index binds as the live one")
         } finally {
             Files.deleteIfExists(file)
         }

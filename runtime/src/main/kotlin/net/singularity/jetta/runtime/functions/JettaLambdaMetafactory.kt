@@ -18,9 +18,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * own [JettaFunction] interface (SAM `apply(Object[]) -> Object`) and uses
  * hidden classes throughout (no metaspace bloat on repeated definition).
  *
- * Same machinery will back the JIT-eval call site once it lands; the bootstrap
- * receives an `implMethod` handle and produces a `CallSite` whose target
- * constructs a [JettaFunction] instance with captures bound.
+ * The bootstrap receives an `implMethod` handle and produces a `CallSite` whose
+ * target constructs a [JettaFunction] instance with captures bound.
  */
 object JettaLambdaMetafactory {
     private val counter = AtomicInteger(0)
@@ -57,7 +56,7 @@ object JettaLambdaMetafactory {
             }
         }
 
-        val bytes = generateImplClass(caller.lookupClass(), invokedType, implType, implInfo)
+        val bytes = emitImplClass(caller.lookupClass(), invokedType, implType, implInfo)
         // NESTMATE: the hidden class joins the caller's nest so the SAM bridge can
         // INVOKESTATIC the private lambda body method.
         val hiddenClass = caller
@@ -71,7 +70,7 @@ object JettaLambdaMetafactory {
         return ConstantCallSite(ctorHandle)
     }
 
-    private fun generateImplClass(
+    private fun emitImplClass(
         callerClass: Class<*>,
         invokedType: MethodType,
         implType: MethodType,
@@ -108,14 +107,14 @@ object JettaLambdaMetafactory {
             ).visitEnd()
         }
 
-        generateCtor(cw, className, captureTypes)
-        generateApply(cw, className, captureCount, captureTypes, samArgTypes, returnType, implInfo)
+        emitCtor(cw, className, captureTypes)
+        emitApply(cw, className, captureCount, captureTypes, samArgTypes, returnType, implInfo)
 
         cw.visitEnd()
         return cw.toByteArray()
     }
 
-    private fun generateCtor(cw: ClassWriter, className: String, captureTypes: Array<Class<*>>) {
+    private fun emitCtor(cw: ClassWriter, className: String, captureTypes: Array<Class<*>>) {
         val ctorDesc = MethodType.methodType(Void.TYPE, captureTypes).toMethodDescriptorString()
         val mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", ctorDesc, null, null)
         mv.visitCode()
@@ -133,7 +132,7 @@ object JettaLambdaMetafactory {
         mv.visitEnd()
     }
 
-    private fun generateApply(
+    private fun emitApply(
         cw: ClassWriter,
         className: String,
         captureCount: Int,
@@ -216,12 +215,9 @@ object JettaLambdaMetafactory {
             Long::class.javaPrimitiveType -> unboxPrimitive(mv, "java/lang/Number", "longValue", "()J")
             Double::class.javaPrimitiveType -> unboxPrimitive(mv, "java/lang/Number", "doubleValue", "()D")
             Float::class.javaPrimitiveType -> unboxPrimitive(mv, "java/lang/Number", "floatValue", "()F")
-            // A MeTTa boolean flowing into a `Bool`-typed lambda parameter is represented
-            // heterogeneously: the bare symbol True/False, a Grounded<Boolean>, or a raw
-            // java.lang.Boolean (which one depends on which producer stage it came through —
-            // e.g. an `(and …)` conjunct wraps its result in Grounded to fit an Atom-typed
-            // map? stage). A hard CHECKCAST to java/lang/Boolean rejects the first two. Route
-            // through JettaProgram.isTruthy, which accepts all three and yields the primitive Z.
+            // A boolean arrives as the symbol True/False, a Grounded<Boolean>, or a raw
+            // java.lang.Boolean, depending on the producer; JettaProgram.isTruthy accepts all
+            // three and yields the primitive Z, where a CHECKCAST would reject the first two.
             Boolean::class.javaPrimitiveType -> mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
                 "net/singularity/jetta/runtime/JettaProgram",
@@ -237,7 +233,18 @@ object JettaLambdaMetafactory {
     }
 
     private fun unboxPrimitive(mv: MethodVisitor, wrapperInternal: String, method: String, desc: String) {
-        mv.visitTypeInsn(Opcodes.CHECKCAST, wrapperInternal)
+        if (wrapperInternal == "java/lang/Number") {
+            // A number arrives raw or as a Grounded atom; see JettaProgram.asNumber.
+            mv.visitMethodInsn(
+                Opcodes.INVOKESTATIC,
+                "net/singularity/jetta/runtime/JettaProgram",
+                "asNumber",
+                "(Ljava/lang/Object;)Ljava/lang/Number;",
+                false,
+            )
+        } else {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, wrapperInternal)
+        }
         mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, wrapperInternal, method, desc, false)
     }
 

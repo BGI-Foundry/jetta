@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
  * Expectations were read off hyperon 0.2.10; `multiset_operations.metta` passes there, so its
  * assertions are the specification and the multiplicity cases below were probed separately.
  */
-class AtomSetOpsTest : GeneratorTestBase() {
+class AtomSetOpsTest : EmitterTestBase() {
 
     private fun run(name: String, code: String) {
         compile("$name.metta", code, mapImpl, flatMapImpl) { registerExternals(it) }

@@ -7,17 +7,12 @@ interface Space {
     fun add(expression: Expression)
 
     /**
-     * Delegate this space's queries into [space] as well — what `import!` does, instead of
-     * copying the module in.
+     * Delegate this space's queries into [space] as well — what `import!` does, as in the
+     * reference: the imported module stays in its own space and is read through. Its atoms answer
+     * `match &self` and `:` lookups, while [getOwnAtoms] and `remove-atom` see only own atoms.
      *
-     * This is the reference interpreter's model: an imported module stays in a space of its own
-     * and the importing space reads through to it. So the library's atoms answer a reflective
-     * `match &self` and type `:` lookups, while [getOwnAtoms] — the `get-atoms` builtin — still
-     * answers only what the program itself declared, and `remove-atom` cannot delete a fact the
-     * program does not own.
-     *
-     * Delegation is transitive (a module that imports another is read through as well),
-     * deduplicated by identity (the diamond A→B,C→D reads D once) and cycle-safe.
+     * Delegation is transitive, deduplicated by identity (a diamond import is read once) and
+     * cycle-safe.
      */
     fun addDelegate(space: Space)
 
