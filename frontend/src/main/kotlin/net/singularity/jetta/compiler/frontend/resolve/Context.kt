@@ -439,6 +439,7 @@ class Context private constructor(
         }
         val scope = Scope(functionDefinition)
         resolveAtom(functionDefinition.body, scope)
+        if (functionDefinition.returnType == GroundedType.INT) narrowResultLiterals(functionDefinition.body)
         // Infer a missing arrowType from the body, e.g. for `(= (And T T) T)`.
         if (functionDefinition.arrowType == null && functionDefinition.name != FunctionRewriter.MAIN) {
             val bodyType = functionDefinition.body.type
@@ -466,6 +467,8 @@ class Context private constructor(
 
     private fun isAssignableFrom(left: Atom, right: Atom): Boolean =
         left.isDynamicTop() || left == right ||
+            // An int widens to a long.
+            (left == GroundedType.LONG && right == GroundedType.INT) ||
             // Every number is a `Number`, whatever its kind.
             (left == GroundedType.NUMBER &&
                 (right == GroundedType.INT || right == GroundedType.LONG || right == GroundedType.DOUBLE))
@@ -528,6 +531,8 @@ class Context private constructor(
                         } else if (atom.type == GroundedType.ATOM) {
                             atom.type = suggestedType
                             scope.data[atom.name] = suggestedType
+                        } else if (atom.type == GroundedType.LONG && suggestedType == GroundedType.INT) {
+                            // A long where a declared `Int` takes it: narrowed at that use, as Java does.
                         } else if (atom.type == GroundedType.NUMBER && suggestedType.isNumericKind()) {
                             // A number of unknown kind where a known kind is required: this use is
                             // unwrapped to it (the parameter kind by caller, step 1c, removes these).
@@ -543,6 +548,7 @@ class Context private constructor(
             }
 
             is Grounded<*> -> {
+                narrowIntegerLiteral(atom, suggestedType)
                 if (suggestedType != null && suggestedType != GroundedType.EXPRESSION &&
                     !isAssignableFrom(suggestedType, atom.type!!)
                 ) {
@@ -811,6 +817,7 @@ class Context private constructor(
                     } else {
                         resolveAtom(lhs, scope)
                         resolveAtom(rhs, scope)
+                        narrowLiteralToSibling(lhs, rhs)
                         // A numeric-vs-String mismatch is stamped ATOM, so codegen emits the
                         // `(Error …)` atom instead of a Bool comparison.
                         if (hasGroundedComparisonTypeError(lhs, rhs)) {
@@ -829,6 +836,7 @@ class Context private constructor(
                     val (_, lhs, rhs) = expression.atoms
                     resolveAtom(lhs, scope)
                     resolveAtom(rhs, scope)
+                    narrowLiteralToSibling(lhs, rhs)
                     propagateComparisonOperandType(lhs, rhs, scope)
                     // An uncomputable operand leaves the whole form inert: `(> 4 (+ ln 2))`.
                     // Unlike `==`/`!=`, order comparisons have no symbolic fallback.
@@ -855,11 +863,16 @@ class Context private constructor(
 
                 Predefined.DIVIDE -> {
                     resolveArguments(expression, scope)
-                    // Over a number of unknown kind the runtime decides: two integers divide as
-                    // integers there, as in the reference.
-                    expression.type =
-                        if (expression.arguments().any { it.type == GroundedType.NUMBER }) GroundedType.NUMBER
-                        else GroundedType.DOUBLE
+                    // Two integers divide as integers, truncating, as in the reference: `(/ 7 2)`
+                    // is 3. A float makes it a float division; over a number of unknown kind the
+                    // runtime decides.
+                    val operands = expression.arguments()
+                    if (hasGroundedArithmeticTypeError(operands) || hasUnreducibleArithmeticOperand(operands, scope)) {
+                        expression.type = GroundedType.ATOM
+                    } else {
+                        inferArithmeticOperandTypes(atom.value, operands, scope)
+                        expression.type = widestNumericType(operands)
+                    }
                 }
 
                 Predefined.DIV, Predefined.MOD -> {
@@ -869,7 +882,7 @@ class Context private constructor(
                     // `(% 7.5 2)` is 1.5, as the reference answers.
                     val widest = widestNumericType(expression.arguments())
                     expression.type =
-                        if (widest == GroundedType.DOUBLE && atom.value == Predefined.DIV) GroundedType.INT else widest
+                        if (widest == GroundedType.DOUBLE && atom.value == Predefined.DIV) GroundedType.LONG else widest
                 }
 
                 Predefined.RUN_SEQ -> {

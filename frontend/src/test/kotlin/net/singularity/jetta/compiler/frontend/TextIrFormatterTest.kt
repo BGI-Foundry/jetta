@@ -34,7 +34,7 @@ class TextIrFormatterTest : BaseFrontendTest() {
             """.trimIndent().replace('_', '$')
         )
         val output = formatter.format(result.code[0])
-        assertContains(output, "1:Int")
+        assertContains(output, "1:Long")
     }
 
     @Test

@@ -203,9 +203,10 @@ internal class MatchEmitter(scope: EmitScope) : EmitScope by scope {
         val cond = branch.cond ?: return
         emitLineNumber(cond)
         // Resolve Atom params against the caller's bindings before testing the condition.
-        for (i in function.params.indices) {
-            if (function.params[i].type != GroundedType.ATOM) continue
-            mv.visitVarInsn(Opcodes.ALOAD, i)
+        for (param in function.params) {
+            if (param.type != GroundedType.ATOM) continue
+            val slot = function.getParameterIndex(param) // a long or double before it takes two
+            mv.visitVarInsn(Opcodes.ALOAD, slot)
             mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,
                 RuntimeNames.MATCHER,
@@ -213,7 +214,7 @@ internal class MatchEmitter(scope: EmitScope) : EmitScope by scope {
                 "(Lnet/singularity/jetta/compiler/frontend/ir/Atom;)Lnet/singularity/jetta/compiler/frontend/ir/Atom;",
                 false
             )
-            mv.visitVarInsn(Opcodes.ASTORE, i)
+            mv.visitVarInsn(Opcodes.ASTORE, slot)
         }
         val label = Label()
         operators.emitBooleanExpr(mv, cond, label)
@@ -284,6 +285,8 @@ internal class MatchEmitter(scope: EmitScope) : EmitScope by scope {
                     false
                 )
             } else {
+                // A Long body (`(+ $x 1)`) in a bag of the declared `Int`s, and the like.
+                emitPrimitiveNumberConversion(mv, stackShapeType(branch.body), resultType)
                 emitBoxingIfNeeded(resultType)
             }
             mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, "java/util/List", "add", "(Ljava/lang/Object;)Z", true)

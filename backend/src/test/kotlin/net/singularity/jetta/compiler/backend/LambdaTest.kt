@@ -226,6 +226,6 @@ class LambdaTest : EmitterTestBase() {
             assertTrue(messageCollector.list().isEmpty())
             val classes = result.toMap().toClasses()
             val value = classes["InlineLambdaApp"]!!.getMethod("__main").invoke(null)
-            assertEquals(31, value)
+            assertEquals(31L, value)
         }
 }

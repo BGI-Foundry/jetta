@@ -94,7 +94,7 @@ internal interface EmitScope {
         function.params.forEachIndexed { i, param ->
             mv.visitInsn(Opcodes.DUP)
             emitLoadInt(i)
-            val slot = i
+            val slot = function.getParameterIndex(param) // a long or double takes two slots
             when (val t = param.type) {
                 GroundedType.INT, GroundedType.BOOLEAN -> {
                     mv.visitVarInsn(Opcodes.ILOAD, slot); emitBoxingIfNeeded(t)
@@ -154,8 +154,14 @@ internal interface EmitScope {
                     unwrapGroundedToPrimitive(mv, rt as GroundedType)
                 }
             // Only a scalar-Match body is known to leave a raw primitive here.
-            scalarReturnCoercion && rtIsValue && btIsValue ->
-                if (bt == GroundedType.INT && rt == GroundedType.DOUBLE) mv.visitInsn(Opcodes.I2D)
+            // A primitive number of another kind than returned: Int and Long convert (a literal
+            // is a Long, a declared Int is an int); in a scalar-Match body, Int also widens to Double.
+            rtIsValue && btIsValue && bt != rt -> {
+                val integral = setOf(GroundedType.INT, GroundedType.LONG)
+                if (scalarReturnCoercion || (bt in integral && rt in integral)) {
+                    emitPrimitiveNumberConversion(mv, bt, rt)
+                }
+            }
             else -> { /* representations already match — return as-is */ }
         }
     }

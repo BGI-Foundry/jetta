@@ -158,7 +158,7 @@ class FunctionEmitter private constructor(private val context: EmitContext) : Em
 
                 when (func) {
                     is Special -> when (func.value) {
-                        Predefined.PLUS, Predefined.TIMES, Predefined.MINUS ->
+                        Predefined.PLUS, Predefined.TIMES, Predefined.MINUS, Predefined.DIVIDE ->
                             // Arithmetic typed ATOM is data (e.g. `(superpose (+ - *))`); real
                             // arithmetic is always typed INT/DOUBLE.
                             if (atom.type == GroundedType.ATOM) {
@@ -177,17 +177,11 @@ class FunctionEmitter private constructor(private val context: EmitContext) : Em
                                 }
                             } else operators.emitArithmetics(mv, func.value, arguments, atom.type as GroundedType, doReturn)
 
-                        // `/` is floating-point (over a Number of unknown kind the runtime decides);
-                        // `div` always integer (Int or Long);
-                        // `%`/`mod` follows its operands (the resolver types it Double when one is).
-                        Predefined.DIVIDE -> operators.emitArithmetics(
-                            mv, func.value, arguments,
-                            if (atom.type == GroundedType.NUMBER) GroundedType.NUMBER else GroundedType.DOUBLE, doReturn
-                        )
+                        // `%` follows its operands (`/` above does too); `div` is always integer.
                         Predefined.DIV, Predefined.MOD ->
                             operators.emitArithmetics(mv, func.value, arguments, atom.type as? GroundedType ?: GroundedType.INT, doReturn)
 
-                        Predefined.IF -> operators.emitIf(mv, arguments, exit, doReturn)
+                        Predefined.IF -> operators.emitIf(mv, arguments, exit, doReturn, atom.type)
                         Predefined.RUN_SEQ -> {
                             // In __main each argument is an independent `!` run: clear bindings
                             // between them. RUN_SEQ also desugars `let` in ordinary functions,

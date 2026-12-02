@@ -17,23 +17,19 @@ import net.singularity.jetta.compiler.frontend.ir.operatorName
  * returns a `Grounded` result (arithmetic) or the `True`/`False` symbol (comparison). A
  * non-numeric operand (an unreduced expression, a bare symbol) yields null — "not computable"
  * — so [JettaCallSite.dispatch] leaves the application inert instead of forcing a result.
- * Integer operands stay Int; a Double operand promotes the result to Double.
+ * Integers compute as hyperon's i64 (wrapping); a Double operand promotes the result to Double.
  */
 object GroundedOps {
 
     @JvmStatic fun plus(a: Any?, b: Any?): Atom? = arith(a, b, { x, y -> x + y }, { x, y -> x + y })
     @JvmStatic fun minus(a: Any?, b: Any?): Atom? = arith(a, b, { x, y -> x - y }, { x, y -> x - y })
     @JvmStatic fun times(a: Any?, b: Any?): Atom? = arith(a, b, { x, y -> x * y }, { x, y -> x * y })
-    @JvmStatic fun div(a: Any?, b: Any?): Atom? {
-        val x = num(a) ?: return null
-        val y = num(b) ?: return null
-        return if (isDouble(x, y)) Grounded(x.toDouble() / y.toDouble()) else Grounded(x.toInt() / y.toInt())
-    }
-    @JvmStatic fun mod(a: Any?, b: Any?): Atom? {
-        val x = num(a) ?: return null
-        val y = num(b) ?: return null
-        return Grounded(x.toInt() % y.toInt())
-    }
+
+    /** Two integers divide as integers, truncating; a zero divisor is the reference's error term. */
+    @JvmStatic fun div(a: Any?, b: Any?): Atom? = division("/", a, b, { x, y -> x / y }, { x, y -> x / y })
+
+    /** The remainder, with the dividend's sign; over a float, fmod. */
+    @JvmStatic fun mod(a: Any?, b: Any?): Atom? = division("%", a, b, { x, y -> x % y }, { x, y -> x % y })
 
     @JvmStatic fun lt(a: Any?, b: Any?): Atom? = compare(a, b) { c -> c < 0 }
     @JvmStatic fun gt(a: Any?, b: Any?): Atom? = compare(a, b) { c -> c > 0 }
@@ -58,14 +54,35 @@ object GroundedOps {
 
     private inline fun arith(
         a: Any?, b: Any?,
-        ints: (Int, Int) -> Int,
+        longs: (Long, Long) -> Long,
         doubles: (Double, Double) -> Double,
     ): Atom? {
         val x = num(a) ?: return null
         val y = num(b) ?: return null
         return if (isDouble(x, y)) Grounded(doubles(x.toDouble(), y.toDouble()))
-        else Grounded(ints(x.toInt(), y.toInt()))
+        else integer(longs(x.toLong(), y.toLong()))
     }
+
+    private inline fun division(
+        op: String, a: Any?, b: Any?,
+        longs: (Long, Long) -> Long,
+        doubles: (Double, Double) -> Double,
+    ): Atom? {
+        val x = num(a) ?: return null
+        val y = num(b) ?: return null
+        if (isDouble(x, y)) return Grounded(doubles(x.toDouble(), y.toDouble()))
+        if (y.toLong() == 0L) {
+            return Expression(Symbol("Error"), Expression(Symbol(op), Grounded(x), Grounded(y)), Symbol("DivisionByZero"))
+        }
+        return integer(longs(x.toLong(), y.toLong()))
+    }
+
+    /**
+     * An integer result: hyperon's i64, wrapping. Held as an `Int` when it fits, as the literals
+     * are, so data keeps one representation for small numbers; equal to the `Long` by value.
+     */
+    private fun integer(v: Long): Atom =
+        if (v >= Int.MIN_VALUE && v <= Int.MAX_VALUE) Grounded(v.toInt()) else Grounded(v)
 
     private inline fun compare(a: Any?, b: Any?, test: (Int) -> Boolean): Atom? {
         val x = num(a) ?: return null

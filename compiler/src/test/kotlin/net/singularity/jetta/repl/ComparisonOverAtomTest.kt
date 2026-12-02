@@ -35,6 +35,6 @@ class ComparisonOverAtomTest {
 
     @Test
     fun `symbol equality still uses reference comparison`() {
-        repl().eval("""!(if (== a a) 1 0)""").let { assertTrue(it.isSuccess); assertEquals(1, it.result) }
+        repl().eval("""!(if (== a a) 1 0)""").let { assertTrue(it.isSuccess); assertEquals(1L, it.result) }
     }
 }

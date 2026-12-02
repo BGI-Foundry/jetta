@@ -4,14 +4,79 @@ import net.singularity.jetta.compiler.frontend.ir.*
 import net.singularity.jetta.compiler.frontend.rewrite.FunctionRewriter
 
 /**
- * The kind arithmetic over [operands] computes in: Double over Long over Int, as hyperon promotes;
- * an operand of unknown kind ([GroundedType.NUMBER]) makes it unknown.
+ * The kind arithmetic over [operands] computes in: Double over Long, as hyperon promotes; an
+ * operand of unknown kind ([GroundedType.NUMBER]) makes it unknown. Integers are hyperon's i64,
+ * so a Long — except over operands all declared `Int`, which stay Java ints (the interop
+ * vocabulary the program chose). An integer literal is a Long.
  */
 internal fun widestNumericType(operands: List<Atom>): GroundedType = when {
     operands.any { it.type == GroundedType.NUMBER } -> GroundedType.NUMBER
     operands.any { it.type == GroundedType.DOUBLE } -> GroundedType.DOUBLE
-    operands.any { it.type == GroundedType.LONG } -> GroundedType.LONG
-    else -> GroundedType.INT
+    operands.isNotEmpty() && operands.all { it.type == GroundedType.INT } -> GroundedType.INT
+    else -> GroundedType.LONG
+}
+
+/**
+ * An integer literal is a Long ([GroundedType.LONG], see the parser); where a declared `Int`
+ * takes it and the value fits, it is narrowed to an int at compile time. Never widened back:
+ * a literal sits in one place, and an `Int` the compiler synthesized keeps its kind.
+ */
+internal fun narrowIntegerLiteral(atom: Grounded<*>, suggestedType: Atom?) {
+    val v = atom.value
+    val fits = v is Int || (v is Long && v >= Int.MIN_VALUE && v <= Int.MAX_VALUE)
+    if (suggestedType == GroundedType.INT && atom.type == GroundedType.LONG && fits) {
+        atom.type = GroundedType.INT
+    }
+}
+
+/**
+ * A comparison of a declared `Int` with an integer literal that fits compares ints: `(< $n 2)`
+ * over an Int `$n` does not widen `$n`.
+ */
+internal fun narrowLiteralToSibling(lhs: Atom, rhs: Atom) {
+    if (lhs is Grounded<*> && rhs.type == GroundedType.INT) narrowIntegerLiteral(lhs, GroundedType.INT)
+    if (rhs is Grounded<*> && lhs.type == GroundedType.INT) narrowIntegerLiteral(rhs, GroundedType.INT)
+}
+
+/**
+ * The integer literals a function declared to answer `Int` answers are ints: `(= (foo) 0)`, the
+ * arms of an `if`, the elements of a `seq`, a clause body. Retypes the `if`/`seq` they make up,
+ * and a lifted result's element lambda, which then narrows its Long to the declared int.
+ */
+internal fun narrowResultLiterals(atom: Atom) {
+    when (atom) {
+        is Grounded<*> -> narrowIntegerLiteral(atom, GroundedType.INT)
+        is Match -> atom.branches.forEach { narrowResultLiterals(it.body) }
+        is Expression -> when (atom.atoms.firstOrNull().operatorName()) {
+            Predefined.IF -> if (atom.atoms.size == 4) {
+                narrowResultLiterals(atom.atoms[2])
+                narrowResultLiterals(atom.atoms[3])
+                if (atom.type == GroundedType.LONG &&
+                    atom.atoms[2].type == GroundedType.INT && atom.atoms[3].type == GroundedType.INT
+                ) atom.type = GroundedType.INT
+            }
+            // A lifted multivalued result: the last lambda of the lift answers the elements.
+            Predefined.MAP_ -> {
+                val lambda = atom.arguments().firstOrNull() as? Lambda ?: return
+                val arrow = lambda.arrowType ?: return
+                if (arrow.types.last() == GroundedType.LONG) {
+                    narrowResultLiterals(lambda.body)
+                    lambda.arrowType = ArrowType(arrow.types.dropLast(1) + GroundedType.INT)
+                    lambda.type = lambda.arrowType
+                    atom.type = SeqType(GroundedType.INT, (atom.type as? SeqType)?.position)
+                }
+            }
+            Predefined.SEQ -> {
+                atom.arguments().forEach { narrowResultLiterals(it) }
+                val seq = atom.type as? SeqType
+                if (seq?.elementType == GroundedType.LONG && atom.arguments().all { it.type == GroundedType.INT }) {
+                    atom.type = SeqType(GroundedType.INT, seq.position)
+                }
+            }
+            else -> {}
+        }
+        else -> {}
+    }
 }
 
 /**
@@ -22,7 +87,7 @@ internal fun widestNumericType(operands: List<Atom>): GroundedType = when {
  */
 internal fun inferArithmeticOperandTypes(op: String, operands: List<Atom>, scope: Scope) {
     val numeric = widestNumericType(operands).let {
-        if (op == Predefined.DIV && it == GroundedType.DOUBLE) GroundedType.INT else it
+        if (op == Predefined.DIV && it == GroundedType.DOUBLE) GroundedType.LONG else it
     }
     operands.forEach {
         if (it is Variable && it.type == null) {
@@ -198,10 +263,12 @@ internal fun inferBodyTypeFromMatch(body: Atom): Atom? {
 
 internal fun unifyType(lhsType: Atom?, rhsType: Atom): Atom {
     if (lhsType == null || lhsType == rhsType) return rhsType
-    // A number of unknown kind beside any number is a number of unknown kind.
-    if ((lhsType == GroundedType.NUMBER && rhsType.isNumericKind()) ||
-        (rhsType == GroundedType.NUMBER && lhsType.isNumericKind())
-    ) return GroundedType.NUMBER
+    // The join of two numeric kinds: Int ⊑ Long, and an integer beside a float is a number of
+    // unknown kind, as is anything beside one.
+    if (lhsType.isNumericKind() && rhsType.isNumericKind()) {
+        val integral = setOf(GroundedType.INT, GroundedType.LONG)
+        return if (lhsType in integral && rhsType in integral) GroundedType.LONG else GroundedType.NUMBER
+    }
     return GroundedType.ANY // FIXME: too narrow, please introduce NUMBER
 }
 

@@ -24,7 +24,8 @@ class ResolveTest : BaseFrontendTest() {
             """.trimIndent().replace('_', '$')
         ).let { (result, _) ->
             val func = result.code[0] as FunctionDefinition
-            assertEquals(GroundedType.INT, func.body.type)
+            // Two declared Ints and a literal: the literal is a Long, so the sum is one.
+            assertEquals(GroundedType.LONG, func.body.type)
             assertEquals(GroundedType.INT, ((func.body as Expression).atoms[1] as Variable).type)
             assertEquals(GroundedType.INT, ((func.body as Expression).atoms[2] as Variable).type)
         }

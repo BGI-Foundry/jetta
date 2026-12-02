@@ -29,6 +29,18 @@ object Numbers {
     /** Remainder with the dividend's sign; on floats, fmod. */
     @JvmStatic fun mod(a: Any?, b: Any?): Any = integerOrFloat(Predefined.MOD, a, b, { x, y -> x % y }, { x, y -> x % y })
 
+    /**
+     * `/` and `%` of two integers of a known kind, as compiled code calls them: truncating, with the
+     * dividend's sign. A zero divisor ends the evaluation with the reference's error term — a
+     * primitive result has no room for the `(Error …)` atom.
+     */
+    @JvmStatic fun quotient(a: Long, b: Long): Long = if (b == 0L) throw zero(Predefined.DIVIDE, a, b) else a / b
+    @JvmStatic fun remainder(a: Long, b: Long): Long = if (b == 0L) throw zero(Predefined.MOD, a, b) else a % b
+    @JvmStatic fun quotient(a: Int, b: Int): Int = if (b == 0) throw zero(Predefined.DIVIDE, a, b) else a / b
+    @JvmStatic fun remainder(a: Int, b: Int): Int = if (b == 0) throw zero(Predefined.MOD, a, b) else a % b
+
+    private fun zero(op: String, a: Any, b: Any): MettaError = MettaError(divisionByZero(op, a, b))
+
     @JvmStatic fun lt(a: Any?, b: Any?): Boolean = order(Predefined.COND_LT, a, b) { it < 0 }
     @JvmStatic fun gt(a: Any?, b: Any?): Boolean = order(Predefined.COND_GT, a, b) { it > 0 }
     @JvmStatic fun le(a: Any?, b: Any?): Boolean = order(Predefined.COND_LE, a, b) { it <= 0 }

@@ -89,17 +89,20 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
                 emitNumberConversion(mv, argType, jvmSymbol.parameterType(index))
                 return
             }
+            // A number of another primitive kind: `(f 3)` passes a Long literal to an Int `f`.
+            if (emitPrimitiveNumberConversion(mv, stackShapeType(arg), jvmSymbol.parameterType(index))) return
             narrowArgumentToExpression(mv, jvmSymbol, index, argType, call)
-            unwrapArgumentToPrimitive(mv, jvmSymbol, index, argType)
+            // A lambda call typed Any/Atom may already have left the primitive.
+            if (stackShapeType(arg)?.isGroundedValue() != true) unwrapArgumentToPrimitive(mv, jvmSymbol, index, argType)
         }
     }
 
     /**
-     * Unwrap an `Atom`-typed argument (e.g. a pattern-bound `$it1`) passed to a primitive
-     * parameter, the way an `Any` slot is read.
+     * Unwrap an `Atom`- or `Any`-typed argument (e.g. a pattern-bound `$it1`) passed to a
+     * primitive parameter, the way an `Any` slot is read: either envelope, a `Grounded` or a bare box.
      */
     private fun unwrapArgumentToPrimitive(mv: LocalVariablesSorter, jvmSymbol: JvmMethod, index: Int, argType: Atom?) {
-        if (argType != GroundedType.ATOM) return
+        if (argType != GroundedType.ATOM && argType != GroundedType.ANY) return
         val primitive = when (jvmSymbol.descriptor.parseDescriptor()[index]) {
             "I" -> GroundedType.INT
             "J" -> GroundedType.LONG

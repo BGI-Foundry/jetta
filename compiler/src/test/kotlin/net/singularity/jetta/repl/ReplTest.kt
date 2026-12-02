@@ -47,7 +47,7 @@ class ReplTest {
             !(+ 1 2)
         """.trimIndent().replace('_', '$')).let {
             assertTrue(it.isSuccess)
-            assertEquals(3, it.result)
+            assertEquals(3L, it.result)
         }
     }
 

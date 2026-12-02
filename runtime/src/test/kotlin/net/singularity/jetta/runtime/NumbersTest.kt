@@ -54,4 +54,25 @@ class NumbersTest {
         assertFalse(Numbers.eq(Long.MAX_VALUE, Long.MAX_VALUE - 1))
         assertFailsWith<MettaError> { Numbers.gt(Symbol("foo"), 0) }
     }
+
+    /** `/` and `%` of two integers of a known kind, as compiled code calls them. */
+    @Test
+    fun `an integer zero divisor is the reference's error term`() {
+        assertEquals(3L, Numbers.quotient(7L, 2L))
+        assertEquals(-1, Numbers.remainder(-7, 2))
+        val error = assertFailsWith<MettaError> { Numbers.quotient(1L, 0L) }
+        assertEquals("(Error (/ 1 0) DivisionByZero)", error.error.toString())
+        assertFailsWith<MettaError> { Numbers.remainder(1, 0) }
+    }
+
+    /** The operators a variable head reaches, `($op a b)`, compute like compiled arithmetic. */
+    @Test
+    fun `grounded operators compute integers as i64`() {
+        val ops = net.singularity.jetta.runtime.functions.GroundedOps
+        assertEquals(Grounded(10_000_000_000L), ops.times(Grounded(100_000), Grounded(100_000)))
+        assertEquals(Grounded(5_000_000_001L), ops.plus(Grounded(5_000_000_000L), Grounded(1)))
+        assertEquals(Grounded(3), ops.div(Grounded(7), Grounded(2)))
+        assertEquals(Grounded(1.5), ops.mod(Grounded(7.5), Grounded(2)))
+        assertEquals("(Error (/ 1 0) DivisionByZero)", ops.div(Grounded(1), Grounded(0)).toString())
+    }
 }

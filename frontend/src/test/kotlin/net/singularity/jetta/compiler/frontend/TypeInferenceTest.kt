@@ -125,7 +125,8 @@ class TypeInferenceTest : BaseFrontendTest() {
             val factorial = source.getFunctionDefinition("factorial")
             assertNotNull(factorial)
             assertNotNull(factorial.arrowType)
-            assertEquals(ArrowType(GroundedType.INT, GroundedType.INT), factorial.arrowType)
+            // Untyped integer arithmetic is hyperon's i64.
+            assertEquals(ArrowType(GroundedType.LONG, GroundedType.LONG), factorial.arrowType)
         }
 
     // TODO: implement the strict mode first, otherwise it fails for the sake of MeTTa compatibility

@@ -14,9 +14,16 @@ internal class ValueEmitter(scope: EmitScope) : EmitScope by scope {
     internal fun emitLoad(mv: LocalVariablesSorter, atom: Atom) {
         when (atom) {
             is Grounded<*> -> {
-                when (atom.value) {
-                    is Int -> emitLoadInt(atom.value as Int)
-                    is Long -> mv.visitLdcInsn(atom.value)
+                val value = atom.value
+                when (value) {
+                    // An integer literal is loaded in the kind the resolver gave it: a Long in an
+                    // expression, an int where a declared `Int` takes it (narrowed only when it fits).
+                    is Int, is Long -> when (atom.type) {
+                        GroundedType.INT -> emitLoadInt((value as Number).toInt())
+                        GroundedType.DOUBLE -> mv.visitLdcInsn((value as Number).toDouble())
+                        else -> if (value is Int && atom.type != GroundedType.LONG) emitLoadInt(value)
+                                else mv.visitLdcInsn((value as Number).toLong())
+                    }
                     is Boolean -> emitLoadBoolean(atom.value as Boolean)
                     is Double -> mv.visitLdcInsn(atom.value)
                     is String -> mv.visitLdcInsn(atom.value)

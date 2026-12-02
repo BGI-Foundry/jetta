@@ -1,7 +1,9 @@
 package net.singularity.jetta.compiler.backend
 
 import kotlin.test.Test
+import net.singularity.jetta.runtime.MettaError
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ArithmeticTest : EmitterTestBase() {
@@ -18,7 +20,12 @@ class ArithmeticTest : EmitterTestBase() {
             val method = result[0].getClass().getMethod("foo", Int::class.java, Int::class.java)
             assertEquals(2.0, method.invoke(null, 2, 1))
             assertEquals(1.0, method.invoke(null, 2, 2))
-            assertEquals(0.5, method.invoke(null, 1, 2))
+            // Two integers divide as integers, truncating, as in hyperon: `(/ 1 2)` is 0.
+            assertEquals(0.0, method.invoke(null, 1, 2))
+            assertEquals(-3.0, method.invoke(null, -7, 2))
+            // A zero divisor is the reference's error term, not an ArithmeticException.
+            val error = assertFailsWith<java.lang.reflect.InvocationTargetException> { method.invoke(null, 1, 0) }
+            assertEquals("(Error (/ 1 0) DivisionByZero)", (error.cause as MettaError).error.toString())
         }
 
     @Test

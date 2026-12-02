@@ -18,56 +18,56 @@ import kotlin.test.assertTrue
  *    self-recursive call as carrying no information (a least-fixpoint from bottom)
  *    so tail-recursive bodies like gcd don't collapse to `Any`.
  *
- * `getMethod(name, Int::class.java)` throws unless the parameter is a primitive
+ * `getMethod(name, Long::class.java)` throws unless the parameter is a primitive
  * `int`, so it doubles as an assertion that inference produced primitive slots.
  */
 class UntypedArithmeticInferenceTest : EmitterTestBase() {
     private fun String.d() = replace('_', '$')
 
     @Test
-    fun `arithmetic-only parameter is inferred Int`() {
+    fun `arithmetic-only parameter is inferred Long`() {
         // (double $x) = (+ $x $x): $x is untyped but used only in arithmetic.
         compile("Double.metta", "(= (double _x) (+ _x _x))".d()).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
-            val m = result[0].getClass().getMethod("double", Int::class.java)
-            assertEquals(Integer.TYPE, m.returnType, "return must be primitive int")
-            assertEquals(42, m.invoke(null, 21))
+            val m = result[0].getClass().getMethod("double", Long::class.java)
+            assertEquals(java.lang.Long.TYPE, m.returnType, "return must be primitive long")
+            assertEquals(42L, m.invoke(null, 21L))
         }
     }
 
     @Test
-    fun `untyped self-recursive fib infers Int param and Int return`() {
+    fun `untyped self-recursive fib infers Long param and Long return`() {
         val fib = "(= (fib _n) (if (< _n 2) _n (+ (fib (- _n 1)) (fib (- _n 2)))))".d()
         compile("UFib.metta", fib).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
-            val m = result[0].getClass().getMethod("fib", Int::class.java)
-            assertEquals(Integer.TYPE, m.returnType, "return must be primitive int")
-            assertEquals(55, m.invoke(null, 10))
-            assertEquals(0, m.invoke(null, 0))
+            val m = result[0].getClass().getMethod("fib", Long::class.java)
+            assertEquals(java.lang.Long.TYPE, m.returnType, "return must be primitive long")
+            assertEquals(55L, m.invoke(null, 10L))
+            assertEquals(0L, m.invoke(null, 0L))
         }
     }
 
     @Test
-    fun `untyped factorial infers Int`() {
+    fun `untyped factorial infers Long`() {
         val fact = "(= (fact _n) (if (== _n 0) 1 (* _n (fact (- _n 1)))))".d()
         compile("UFact.metta", fact).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
-            val m = result[0].getClass().getMethod("fact", Int::class.java)
-            assertEquals(120, m.invoke(null, 5))
+            val m = result[0].getClass().getMethod("fact", Long::class.java)
+            assertEquals(120L, m.invoke(null, 5L))
         }
     }
 
     @Test
-    fun `untyped gcd with a bare recursive branch infers Int return`() {
+    fun `untyped gcd with a bare recursive branch infers Long return`() {
         // The else branch is a bare `(gcd …)` recursive call; without least-fixpoint
         // return inference the `if` unifies Int (base case) with the call's provisional
         // Atom and the return type collapses to Any → VerifyError.
         val gcd = "(= (gcd _a _b) (if (== _b 0) _a (gcd _b (mod _a _b))))".d()
         compile("UGcd.metta", gcd).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
-            val m = result[0].getClass().getMethod("gcd", Int::class.java, Int::class.java)
-            assertEquals(Integer.TYPE, m.returnType, "return must be primitive int")
-            assertEquals(12, m.invoke(null, 48, 36))
+            val m = result[0].getClass().getMethod("gcd", Long::class.java, Long::class.java)
+            assertEquals(java.lang.Long.TYPE, m.returnType, "return must be primitive long")
+            assertEquals(12L, m.invoke(null, 48L, 36L))
         }
     }
 
@@ -83,10 +83,10 @@ class UntypedArithmeticInferenceTest : EmitterTestBase() {
         """.trimIndent().d()
         compile("UAck.metta", ack).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
-            val m = result[0].getClass().getMethod("ack", Int::class.java, Int::class.java)
-            assertEquals(Integer.TYPE, m.returnType, "return must be primitive int")
-            assertEquals(9, m.invoke(null, 2, 3))
-            assertEquals(125, m.invoke(null, 3, 4))
+            val m = result[0].getClass().getMethod("ack", Long::class.java, Long::class.java)
+            assertEquals(java.lang.Long.TYPE, m.returnType, "return must be primitive long")
+            assertEquals(9L, m.invoke(null, 2L, 3L))
+            assertEquals(125L, m.invoke(null, 3L, 4L))
         }
     }
 

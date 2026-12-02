@@ -29,7 +29,7 @@ class AtomParamCoercionTest : EmitterTestBase() {
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
             val out = result[0].getClass().getMethod("caller").invoke(null)
             assertTrue(out is Grounded<*>, "expected a Grounded Atom, got ${out?.javaClass}")
-            assertEquals(5, (out as Grounded<*>).value)
+            assertEquals(5L, (out as Grounded<*>).value)
         }
     }
 }

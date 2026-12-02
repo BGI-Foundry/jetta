@@ -53,7 +53,7 @@ class ScalarDispatchTest {
         // Only possible because ev is single-valued: a multivalued ev would hand `+` a List.
         interpreter().eval("!(+ 100 (ev (Add (Lit 3) (Lit 4)) Nil))".d()).let {
             assertTrue(it.isSuccess, it.messages.toString())
-            assertEquals(107, it.result)
+            assertEquals(107L, it.result)
         }
     }
 

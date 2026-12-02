@@ -70,7 +70,7 @@ class DumpIrIntegrationTest {
         val ir = irFiles["Typed"]!!
         // Should contain type annotations on the body expression
         assertTrue(ir.contains(":Int"), "IR should contain type annotations")
-        assertTrue(ir.contains("2:Int"), "Grounded literals should be typed")
+        assertTrue(ir.contains("2:Long"), "Grounded literals should be typed")
     }
 
     @Test

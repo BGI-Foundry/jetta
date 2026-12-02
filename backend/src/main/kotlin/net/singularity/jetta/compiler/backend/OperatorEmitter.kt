@@ -326,7 +326,9 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
         }
     }
 
-    internal fun emitIf(mv: LocalVariablesSorter, arguments: List<Atom>, exit: Label?, doReturn: Boolean) {
+    internal fun emitIf(
+        mv: LocalVariablesSorter, arguments: List<Atom>, exit: Label?, doReturn: Boolean, resultType: Atom? = null,
+    ) {
         val (cond, thenExpr, elseExpr) = arguments
         val label = Label()
         emitBooleanExpr(mv, cond, label)
@@ -341,12 +343,23 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
         val thenPrim = (thenExpr.type as? GroundedType)?.takeIf { it.isGroundedValue() }
         val elsePrim = (elseExpr.type as? GroundedType)?.takeIf { it.isGroundedValue() }
         val homogenize = joinLabel != null && (thenPrim == null) != (elsePrim == null)
+        // Arms of two numeric kinds meet in their join: `(if c $n 1)` over an Int `$n` is a Long.
+        fun joinArm(armType: Atom?) {
+            if (joinLabel == null || armType == resultType) return
+            if (!emitPrimitiveNumberConversion(mv, armType, resultType) &&
+                resultType == GroundedType.NUMBER && armType.primitiveJvmType() != null
+            ) emitNumberConversion(mv, armType, resultType)
+        }
+        val numericJoin = resultType == GroundedType.NUMBER ||
+            (resultType is GroundedType && resultType.isGroundedValue() && thenPrim != null && elsePrim != null)
         emitAtom(mv, thenExpr, exit, doReturn)
-        if (homogenize && thenPrim != null) wrapValueOnStackInGrounded(thenPrim)
+        if (numericJoin) joinArm(thenPrim ?: stackShapeType(thenExpr))
+        else if (homogenize && thenPrim != null) wrapValueOnStackInGrounded(thenPrim)
         if (joinLabel != null) mv.visitJumpInsn(Opcodes.GOTO, joinLabel)
         mv.visitLabel(elseLabel)
         emitAtom(mv, elseExpr, exit, doReturn)
-        if (homogenize && elsePrim != null) wrapValueOnStackInGrounded(elsePrim)
+        if (numericJoin) joinArm(elsePrim ?: stackShapeType(elseExpr))
+        else if (homogenize && elsePrim != null) wrapValueOnStackInGrounded(elsePrim)
         if (joinLabel != null) mv.visitLabel(joinLabel)
     }
 
@@ -363,18 +376,7 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
     private fun castIfNeeded(mv: MethodVisitor, type: Atom, requiredType: Atom) {
         if (type == requiredType) return
         if (emitNumberConversion(mv, type, requiredType)) return
-        if (type == GroundedType.INT && requiredType == GroundedType.DOUBLE) {
-            mv.visitInsn(Opcodes.I2D)
-            return
-        }
-        if (type == GroundedType.INT && requiredType == GroundedType.LONG) {
-            mv.visitInsn(Opcodes.I2L)
-            return
-        }
-        if (type == GroundedType.LONG && requiredType == GroundedType.DOUBLE) {
-            mv.visitInsn(Opcodes.L2D)
-            return
-        }
+        if (emitPrimitiveNumberConversion(mv, type, requiredType)) return
         // Arithmetic over an Atom-valued operand (`(+ (foo) (bar))`): unwrap it to the number.
         if ((type == GroundedType.ATOM || type == GroundedType.ANY) &&
             requiredType is GroundedType && requiredType.isGroundedValue()
@@ -400,13 +402,27 @@ internal class OperatorEmitter(scope: EmitScope) : EmitScope by scope {
         doReturn: Boolean
     ) {
         if (type == GroundedType.NUMBER) return emitNumberArithmetics(mv, op, arguments, doReturn)
-        val opcode = arithmeticOpcode(op, type)
+        // Integer `/` and `%` go through the runtime, which answers a zero divisor with the
+        // reference's `(Error (/ a 0) DivisionByZero)` instead of an ArithmeticException.
+        val checkedDivision = (op == Predefined.DIVIDE || op == Predefined.MOD) &&
+            (type == GroundedType.INT || type == GroundedType.LONG)
+        val opcode = if (checkedDivision) 0 else arithmeticOpcode(op, type)
         arguments.forEachIndexed { i, arg ->
             emitAtom(mv, arg, null, false)
             castIfNeeded(mv, arg.type(), type)
-            if (i > 0) mv.visitInsn(opcode)
+            if (i > 0) {
+                if (checkedDivision) {
+                    val d = if (type == GroundedType.INT) "I" else "J"
+                    mv.visitMethodInsn(
+                        Opcodes.INVOKESTATIC, RuntimeNames.NUMBERS,
+                        if (op == Predefined.DIVIDE) "quotient" else "remainder", "($d$d)$d", false
+                    )
+                } else mv.visitInsn(opcode)
+            }
         }
         if (doReturn) {
+            val rt = function.returnType
+            if ((function as? FunctionDefinition)?.isMultivalued() != true) emitPrimitiveNumberConversion(mv, type, rt)
             boxPrimitiveForReferenceReturn(type)
             emitReturn(mv)
         }

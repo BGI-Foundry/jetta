@@ -400,6 +400,30 @@ const val SYMBOL_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Sym
 const val SPECIAL_INTERNAL_NAME = "net/singularity/jetta/compiler/frontend/ir/Special"
 
 /**
+ * Convert a primitive number on the stack between the kinds Int, Long and Double: widening, or
+ * Long to Int where a declared `Int` takes it (Java's narrowing, the interop vocabulary's
+ * own). Answers false, doing nothing, unless both sides are distinct primitive numeric kinds;
+ * Double never narrows to an integer.
+ */
+fun emitPrimitiveNumberConversion(mv: MethodVisitor, from: Atom?, to: Atom?): Boolean {
+    val opcode = when (from) {
+        GroundedType.INT -> when (to) {
+            GroundedType.LONG -> Opcodes.I2L
+            GroundedType.DOUBLE -> Opcodes.I2D
+            else -> return false
+        }
+        GroundedType.LONG -> when (to) {
+            GroundedType.INT -> Opcodes.L2I
+            GroundedType.DOUBLE -> Opcodes.L2D
+            else -> return false
+        }
+        else -> return false
+    }
+    mv.visitInsn(opcode)
+    return true
+}
+
+/**
  * Convert the value on the stack to or from a number of unknown kind ([GroundedType.NUMBER], an
  * `Object` holding a raw `java.lang.Number` or an atom). A primitive is boxed into it; out of it,
  * a primitive is unwrapped and unboxed, an atom slot gets the atom form (a raw number wrapped in
