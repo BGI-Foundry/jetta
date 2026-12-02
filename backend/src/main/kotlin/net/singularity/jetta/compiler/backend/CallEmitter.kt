@@ -248,6 +248,10 @@ internal class CallEmitter(scope: EmitScope) : EmitScope by scope {
                 // A value bound to an `Atom` lambda parameter (`(let* (($X $N)) …)` over an `Int`)
                 // must arrive as an Atom.
                 values.emitGroundedValueArg(mv, arg, argType)
+            } else if (argType == GroundedType.NUMBER && (paramType == GroundedType.ATOM || paramType == GroundedType.EXPRESSION)) {
+                // A number of unknown kind is a raw box or an atom; an `Atom` parameter takes the atom.
+                emitAtom(mv, arg, null, false)
+                emitNumberConversion(mv, argType, paramType)
             } else {
                 emitAtom(mv, arg, null, false)
                 boxIfNeeded(mv, argType)

@@ -158,31 +158,31 @@ internal fun hasGroundedComparisonTypeError(lhs: Atom, rhs: Atom): Boolean {
  * nothing (least fixpoint), so gcd's `(if (== $b 0) $a (gcd $b (mod $a $b)))` yields Int.
  * Returns the plain body type when no branch is informative.
  */
-internal fun inferReturnFromBody(func: FunctionDefinition): Atom? {
+internal fun inferReturnFromBody(func: FunctionDefinition, ignoreSelfCalls: Boolean = false): Atom? {
     val types = mutableListOf<Atom>()
-    collectResultTypes(func.body, func.name, types)
+    collectResultTypes(func.body, func.name, types, ignoreSelfCalls)
     if (types.isEmpty()) return func.body.type
     return types.reduce { acc, t -> unifyType(acc, t) }
 }
 
-private fun collectResultTypes(atom: Atom, funcName: String, acc: MutableList<Atom>) {
+private fun collectResultTypes(atom: Atom, funcName: String, acc: MutableList<Atom>, ignoreSelfCalls: Boolean) {
     when (atom) {
         is Expression -> {
             val head = atom.atoms.firstOrNull()
             if ((head as? Special)?.value == Predefined.IF && atom.atoms.size == 4) {
-                collectResultTypes(atom.atoms[2], funcName, acc)
-                collectResultTypes(atom.atoms[3], funcName, acc)
+                collectResultTypes(atom.atoms[2], funcName, acc, ignoreSelfCalls)
+                collectResultTypes(atom.atoms[3], funcName, acc, ignoreSelfCalls)
                 return
             }
             val type = atom.type
             val isSelfRecursive = (head as? Symbol)?.name == funcName
             val isUnrefinedTop =
                 type == null || type == GroundedType.ATOM || type == GroundedType.ANY
-            if (isSelfRecursive && isUnrefinedTop) return
+            if (isSelfRecursive && (isUnrefinedTop || ignoreSelfCalls)) return
             type?.let { acc.add(it) }
         }
 
-        is Match -> atom.branches.forEach { collectResultTypes(it.body, funcName, acc) }
+        is Match -> atom.branches.forEach { collectResultTypes(it.body, funcName, acc, ignoreSelfCalls) }
         else -> atom.type?.let { acc.add(it) }
     }
 }

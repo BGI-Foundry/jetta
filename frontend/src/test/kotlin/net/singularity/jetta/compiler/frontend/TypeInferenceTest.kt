@@ -37,13 +37,15 @@ class TypeInferenceTest : BaseFrontendTest() {
             (: foo (-> Int Int Int))
             (= (foo _x _y) (+ _x _y 1))
             
-            (= (bar _x) (foo _x 2))   
+            (= (bar _x) (foo _x 2))
+            !(bar 3)
             """.trimIndent().replace('_', '$')
         ).let { (source, messageCollector) ->
             assertEquals(0, messageCollector.list().size)
             val bar = source.getFunctionDefinition("bar")
             assertNotNull(bar)
             assertNotNull(bar.arrowType)
+            // The parameter is what its caller passes: a literal that fits an int, narrowed to it.
             assertEquals(ArrowType(GroundedType.INT, GroundedType.INT), bar.arrowType)
         }
 
@@ -76,7 +78,8 @@ class TypeInferenceTest : BaseFrontendTest() {
             
             (= (baz _x) (foo (foo _x 2) (bar _x)))
             (: bar (-> Int Int))
-            (= (bar _x) (foo _x 2))  
+            (= (bar _x) (foo _x 2))
+            !(baz 1)
             """.trimIndent().replace('_', '$')
         ).let { (source, messageCollector) ->
             assertEquals(0, messageCollector.list().size)
@@ -95,7 +98,8 @@ class TypeInferenceTest : BaseFrontendTest() {
             (= (foo _x _y) (+ _x _y 1))
             
             (= (baz _x) (foo (foo _x 2) (bar _x)))
-            (= (bar _x) (foo _x 2))  
+            (= (bar _x) (foo _x 2))
+            !(baz 1)
             """.trimIndent().replace('_', '$')
         ).let { (source, messageCollector) ->
             messageCollector.list().forEach {
@@ -116,6 +120,7 @@ class TypeInferenceTest : BaseFrontendTest() {
             (= (factorial _n)
                 (if (== _n 0) 1
                    (* _n (factorial (- _n 1)))))
+            !(factorial 5)
             """.trimIndent().replace('_', '$')
         ).let { (source, messageCollector) ->
             messageCollector.list().forEach {

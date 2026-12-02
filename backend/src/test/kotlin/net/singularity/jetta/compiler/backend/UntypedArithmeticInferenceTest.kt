@@ -18,6 +18,9 @@ import kotlin.test.assertTrue
  *    self-recursive call as carrying no information (a least-fixpoint from bottom)
  *    so tail-recursive bodies like gcd don't collapse to `Any`.
  *
+ * A parameter's kind is what its callers pass (each test calls its function once);
+ * one no static call reaches is a `Number`.
+ *
  * `getMethod(name, Long::class.java)` throws unless the parameter is a primitive
  * `int`, so it doubles as an assertion that inference produced primitive slots.
  */
@@ -27,7 +30,7 @@ class UntypedArithmeticInferenceTest : EmitterTestBase() {
     @Test
     fun `arithmetic-only parameter is inferred Long`() {
         // (double $x) = (+ $x $x): $x is untyped but used only in arithmetic.
-        compile("Double.metta", "(= (double _x) (+ _x _x))".d()).let { (result, mc) ->
+        compile("Double.metta", "(= (double _x) (+ _x _x))\n!(double 21)".d()).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
             val m = result[0].getClass().getMethod("double", Long::class.java)
             assertEquals(java.lang.Long.TYPE, m.returnType, "return must be primitive long")
@@ -37,7 +40,7 @@ class UntypedArithmeticInferenceTest : EmitterTestBase() {
 
     @Test
     fun `untyped self-recursive fib infers Long param and Long return`() {
-        val fib = "(= (fib _n) (if (< _n 2) _n (+ (fib (- _n 1)) (fib (- _n 2)))))".d()
+        val fib = "(= (fib _n) (if (< _n 2) _n (+ (fib (- _n 1)) (fib (- _n 2)))))\n!(fib 10)".d()
         compile("UFib.metta", fib).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
             val m = result[0].getClass().getMethod("fib", Long::class.java)
@@ -49,7 +52,7 @@ class UntypedArithmeticInferenceTest : EmitterTestBase() {
 
     @Test
     fun `untyped factorial infers Long`() {
-        val fact = "(= (fact _n) (if (== _n 0) 1 (* _n (fact (- _n 1)))))".d()
+        val fact = "(= (fact _n) (if (== _n 0) 1 (* _n (fact (- _n 1)))))\n!(fact 5)".d()
         compile("UFact.metta", fact).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
             val m = result[0].getClass().getMethod("fact", Long::class.java)
@@ -62,7 +65,7 @@ class UntypedArithmeticInferenceTest : EmitterTestBase() {
         // The else branch is a bare `(gcd …)` recursive call; without least-fixpoint
         // return inference the `if` unifies Int (base case) with the call's provisional
         // Atom and the return type collapses to Any → VerifyError.
-        val gcd = "(= (gcd _a _b) (if (== _b 0) _a (gcd _b (mod _a _b))))".d()
+        val gcd = "(= (gcd _a _b) (if (== _b 0) _a (gcd _b (mod _a _b))))\n!(gcd 48 36)".d()
         compile("UGcd.metta", gcd).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
             val m = result[0].getClass().getMethod("gcd", Long::class.java, Long::class.java)
@@ -80,6 +83,7 @@ class UntypedArithmeticInferenceTest : EmitterTestBase() {
                (if (== _m 0) (+ _n 1)
                    (if (== _n 0) (ack (- _m 1) 1)
                        (ack (- _m 1) (ack _m (- _n 1))))))
+            !(ack 2 3)
         """.trimIndent().d()
         compile("UAck.metta", ack).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
@@ -93,11 +97,41 @@ class UntypedArithmeticInferenceTest : EmitterTestBase() {
     @Test
     fun `float literal makes an untyped operand Double`() {
         // 1.5 forces float contagion: $x and the result are Double, not Int.
-        compile("UAddD.metta", "(= (addd _x) (+ _x 1.5))".d()).let { (result, mc) ->
+        compile("UAddD.metta", "(= (addd _x) (+ _x 1.5))\n!(addd 2.5)".d()).let { (result, mc) ->
             assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
             val m = result[0].getClass().getMethod("addd", Double::class.java)
             assertEquals(Double::class.javaPrimitiveType, m.returnType, "return must be primitive double")
             assertEquals(4.0, m.invoke(null, 2.5))
+        }
+    }
+
+    /** The body says only "a number"; `(inc 1.5)` was truncated through a Long slot. */
+    @Test
+    fun `a parameter takes the kind its callers pass`() {
+        compile("UInc.metta", "(= (inc _x) (+ _x 1))\n!(inc 1.5)".d()).let { (result, mc) ->
+            assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
+            assertEquals(3.5, result[0].getClass().getMethod("inc", Double::class.java).invoke(null, 2.5))
+        }
+    }
+
+    @Test
+    fun `callers of two kinds make the parameter a Number`() {
+        compile("UInc2.metta", "(= (inc _x) (+ _x 1))\n!(inc 1)\n!(inc 1.5)".d()).let { (result, mc) ->
+            assertTrue(mc.list().isEmpty(), "no diagnostics expected: ${mc.list()}")
+            val m = result[0].getClass().getMethod("inc", Any::class.java)
+            assertEquals(2L, m.invoke(null, 1L))
+            assertEquals(2.5, m.invoke(null, 1.5))
+        }
+    }
+
+    /** No static call, or a name that escapes into data, leaves the callers unknown. */
+    @Test
+    fun `a function no static call reaches takes Number`() {
+        compile("UNoCall.metta", "(= (inc _x) (+ _x 1))".d()).let { (result, _) ->
+            result[0].getClass().getMethod("inc", Any::class.java)
+        }
+        compile("UEscape.metta", "(= (inc _x) (+ _x 1))\n(op inc)\n!(inc 1)".d()).let { (result, _) ->
+            result[0].getClass().getMethod("inc", Any::class.java)
         }
     }
 }

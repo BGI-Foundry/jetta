@@ -178,6 +178,9 @@ internal class ValueEmitter(scope: EmitScope) : EmitScope by scope {
                         emitAtom(mv, sub, null, false)
                         if (subType is GroundedType && subType.isGroundedValue()) {
                             wrapValueOnStackInGrounded(subType)
+                        } else if (subType == GroundedType.NUMBER) {
+                            // A number of unknown kind may be a raw box: its atom form.
+                            emitNumberConversion(mv, subType, GroundedType.ATOM)
                         } else if (arrowHeadedCall) {
                             // The result's static type is the erased `Atom`, but it may be a boxed
                             // value; coerce it to an Atom before the `Atom[]` store.
@@ -338,6 +341,14 @@ internal class ValueEmitter(scope: EmitScope) : EmitScope by scope {
                 // re-box to the element type, which the consuming map?/flat-map? lambda unboxes.
                 emitAtom(mv, arg, null, false)
                 unwrapGroundedToPrimitive(mv, elementType)
+                emitBoxingIfNeeded(elementType)
+            } else if (elementType != argType && elementType is GroundedType && elementType.isGroundedValue() &&
+                stackShapeType(arg)?.isGroundedValue() == true
+            ) {
+                // An int among longs (`(seq $n 1)` over a declared Int `$n`): widened to the
+                // element kind before boxing, or the `Long[]` store fails.
+                emitAtom(mv, arg, null, false)
+                emitPrimitiveNumberConversion(mv, stackShapeType(arg), elementType)
                 emitBoxingIfNeeded(elementType)
             } else {
                 // emitAtom, not emitLoad, so a destructured local loads from its slot.

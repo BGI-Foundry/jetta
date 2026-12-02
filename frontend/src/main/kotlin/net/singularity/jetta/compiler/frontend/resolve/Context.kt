@@ -249,6 +249,65 @@ class Context private constructor(
     }
 
     /**
+     * An untyped function's numeric parameter takes the join of the kinds its static callers pass
+     * (see [CallSiteCensus]); `Number` when one passes an atom or a number of unknown kind, when
+     * the name escapes, or when no call is known. The body said only "a number", from an operator
+     * or a literal beside it, so `(= (inc $x) (+ $x 1))` called as `(inc 1.5)` takes a Double
+     * and `(fib 30)` a Long. A declared signature is the program's, and kept.
+     *
+     * A fixpoint from below: a function's calls of itself are left out of the first round, since
+     * their arguments were typed under the body's guess; each later round re-resolves the module
+     * (bodies, then each numeric result from the body without its self-calls) and joins in what the
+     * callers pass now. Kinds only rise, so it ends; the bound is a safety net.
+     */
+    private fun refineParameterKindsByCallers(source: ParsedSource, untyped: Map<String, FunctionDefinition>) {
+        if (untyped.isEmpty()) return
+        val owner = source.getJvmClassName()
+        val spaceEscapes = CallSiteCensus(untyped).apply { space.getOwnAtoms().forEach(::scanSpaceAtom) }.escapes
+        val kinds = mutableMapOf<String, MutableList<Atom?>>()
+        for (round in 0 until 8) {
+            val census = CallSiteCensus(untyped)
+            source.code.forEach { if (it is FunctionDefinition) census.scanCode(it.body, it.name) }
+            var changed = false
+            for (f in untyped.values) {
+                val arrow = f.arrowType ?: continue
+                val params = arrow.types.dropLast(1)
+                if (params.none { it.isNumberKind() }) continue
+                val sites = census.calls[f.name].orEmpty().filter { round > 0 || it.first != f.name }
+                val escapes = f.name in census.escapes || f.name in spaceEscapes ||
+                    census.calls[f.name].orEmpty().none { it.first != f.name }
+                val acc = kinds.getOrPut(f.name) { MutableList(params.size) { null } }
+                val refined = params.mapIndexed { i, t ->
+                    if (!t.isNumberKind()) return@mapIndexed t
+                    val k = if (escapes) GroundedType.NUMBER
+                    else sites.map { numericKindOf(it.second[i]) }.reduceOrNull(::joinNumericKinds) ?: t
+                    (acc[i]?.let { joinNumericKinds(it, k) } ?: k).also { acc[i] = it }
+                }
+                if (refined != params) {
+                    f.params.forEachIndexed { i, p -> p.type = refined[i] }
+                    f.arrowType = ArrowType(refined + arrow.types.last())
+                    addResolvedFunction(owner, f)
+                    changed = true
+                }
+            }
+            if (changed) resolveSource(source)
+            for (f in untyped.values) {
+                val arrow = f.arrowType ?: continue
+                val result = arrow.types.last()
+                if (!result.isNumberKind()) continue
+                val body = inferReturnFromBody(f, ignoreSelfCalls = true)
+                if (body.isNumberKind() && body != result) {
+                    f.arrowType = ArrowType(arrow.types.dropLast(1) + body!!)
+                    addResolvedFunction(owner, f)
+                    changed = true
+                }
+            }
+            if (!changed) break
+            resolveSource(source)
+        }
+    }
+
+    /**
      * Extract each run step of the generated `__main` `run-seq` body into a helper function
      * `__main_N` and call it in place. Purely operational: run order and results are unchanged.
      */
@@ -296,6 +355,9 @@ class Context private constructor(
 
     fun resolveRecursively(source: ParsedSource): ParsedSource {
         main = source.code.find { it is FunctionDefinition && it.name == FunctionRewriter.MAIN } as? FunctionDefinition
+        val untyped = source.code.filterIsInstance<FunctionDefinition>()
+            .filter { it.arrowType == null && !it.name.startsWith(FunctionRewriter.MAIN) }
+            .associateBy { it.name }
         resolveSource(source)
         typeInferenceLoop(source)
         // Refine ATOM params and ATOM/ANY return types from body types, re-resolving between
@@ -306,6 +368,7 @@ class Context private constructor(
             resolveSource(source)
             round++
         } while (changed && round < 16)
+        refineParameterKindsByCallers(source, untyped)
         val normalizedMain = normalizeMainForCodegen(source)
         // Annotate before the post-resolve rewriters, which must not see shadowed definitions.
         // The warning is reported at the end, after `messageCollector.clear()`.
@@ -469,9 +532,10 @@ class Context private constructor(
         left.isDynamicTop() || left == right ||
             // An int widens to a long.
             (left == GroundedType.LONG && right == GroundedType.INT) ||
-            // Every number is a `Number`, whatever its kind.
+            // Every number is a `Number`, whatever its kind; a dynamic value is checked where it is used.
             (left == GroundedType.NUMBER &&
-                (right == GroundedType.INT || right == GroundedType.LONG || right == GroundedType.DOUBLE))
+                (right == GroundedType.INT || right == GroundedType.LONG || right == GroundedType.DOUBLE ||
+                    right == GroundedType.ANY))
 
     /**
      * Within an inert data constructor, resolve reducible sub-calls (applicative order)
@@ -962,7 +1026,10 @@ class Context private constructor(
                 val args = expression.arguments()
                 if (atom.params.size == args.size) {
                     val paramTypes = atom.params.mapIndexed { index, param ->
-                        param.type ?: args[index].type?.let { argType ->
+                        // A number follows its argument, whose kind a later round may widen
+                        // (an untyped caller's parameter, see [refineParameterKindsByCallers]).
+                        param.type?.takeUnless { it.isNumberKind() && args[index].type.isNumberKind() }
+                            ?: args[index].type?.let { argType ->
                             // A multivalued argument is iterated by the lift, so the param is
                             // element-typed: `(let $e (gen $d) …)` binds each result.
                             if (argType is SeqType) argType.elementType else argType
